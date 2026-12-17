@@ -29,6 +29,7 @@ COLORS = {
 }
 FAIL_ALERT_AFTER = 6       # consecutive failed checks of one store before warning in Discord
 FORGET_AFTER_DAYS = 120    # drop old entries from the state file
+KEEP_FOREVER = ("itch:top:", "moddb:top:")
 
 
 def load_config() -> dict:
@@ -44,6 +45,9 @@ def load_config() -> dict:
         "itch_min_rating": float(os.environ.get("ITCH_MIN_RATING") or 4.0),
         "itch_min_ratings": int(os.environ.get("ITCH_MIN_RATINGS") or 20),
         "itch_digest_hour_utc": int(os.environ.get("ITCH_DIGEST_HOUR_UTC") or 16),
+        "moddb_top_n": int(os.environ.get("MODDB_TOP_N") or 10),
+        "moddb_chart_n": int(os.environ.get("MODDB_CHART_N") or 20),
+        "moddb_digest_hour_utc": int(os.environ.get("MODDB_DIGEST_HOUR_UTC") or 16),
     }
 
 
@@ -59,10 +63,10 @@ def load_state(path: Path) -> dict:
 
 def save_state(path: Path, state: dict) -> None:
     cutoff = datetime.now(timezone.utc) - timedelta(days=FORGET_AFTER_DAYS)
-    # itch.io top-10 entries are kept forever so a game is never announced twice.
+    # Top-10 entries are kept forever so a game or mod is never announced twice.
     state["seen"] = {
         k: v for k, v in state["seen"].items()
-        if k.startswith("itch:top:") or datetime.fromisoformat(v) >= cutoff
+        if k.startswith(KEEP_FOREVER) or datetime.fromisoformat(v) >= cutoff
     }
     path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
@@ -140,42 +144,51 @@ def _record_success(config: dict, state: dict, name: str, dry_run: bool) -> None
         post_webhook(config["webhook"], {"content": f":white_check_mark: The **{name}** check works again."})
 
 
-def run_itch_digest(config: dict, state: dict, dry_run: bool, force: bool = False) -> None:
-    from .sources import itch
+DIGESTS = {
+    # source name -> (hour setting, state key for last post day, ping text)
+    "itch": ("itch_digest_hour_utc", "itch_last_digest", "today's itch.io picks"),
+    "moddb": ("moddb_digest_hour_utc", "moddb_last_digest", "today's notable ModDB mods"),
+}
 
+
+def run_digest(name: str, config: dict, state: dict, dry_run: bool, force: bool = False) -> None:
+    import importlib
+
+    hour_key, last_key, ping = DIGESTS[name]
+    module = importlib.import_module(f".sources.{name}", __package__)
     now = datetime.now(timezone.utc)
     today = now.date().isoformat()
-    if not force and (state.get("itch_last_digest") == today or now.hour < config["itch_digest_hour_utc"]):
+    if not force and (state.get(last_key) == today or now.hour < config[hour_key]):
         return
     try:
-        payload, keys = itch.build_digest(config, state, now)
+        payload, keys = module.build_digest(config, state, now)
     except Exception:
-        _record_failure(config, state, "itch", dry_run)
+        _record_failure(config, state, name, dry_run)
         return
-    _record_success(config, state, "itch", dry_run)
+    _record_success(config, state, name, dry_run)
     if payload:
         payload["allowed_mentions"] = {"parse": []}
         if config["role_id"]:
-            payload["content"] = f"<@&{config['role_id']}> today's itch.io picks"
+            payload["content"] = f"<@&{config['role_id']}> {ping}"
             payload["allowed_mentions"] = {"roles": [config["role_id"]]}
         if dry_run:
             print(json.dumps(payload, indent=2, ensure_ascii=False))
         else:
             post_webhook(config["webhook"], payload)
-    print(f"[info] itch: digest {'posted' if payload else 'had nothing new'}, {len(keys)} entr(ies) remembered")
+    print(f"[info] {name}: digest {'posted' if payload else 'had nothing new'}, {len(keys)} entr(ies) remembered")
     stamp = now.isoformat()
     for k in keys:
         state["seen"].setdefault(k, stamp)
-    state["itch_last_digest"] = today
+    state[last_key] = today
 
 
-def run_once(config: dict, dry_run: bool = False, force_itch: bool = False) -> int:
+def run_once(config: dict, dry_run: bool = False, force_digests: frozenset = frozenset()) -> int:
     state = load_state(config["state_file"])
     now = datetime.now(timezone.utc).isoformat()
     new_count = 0
     for name in config["sources"]:
-        if name == "itch":
-            continue  # daily digest, handled below
+        if name in DIGESTS:
+            continue  # daily digests, handled below
         fetch = get_fetch(name)
         if not fetch:
             print(f"[warn] unknown source '{name}', skipping", file=sys.stderr)
@@ -195,8 +208,9 @@ def run_once(config: dict, dry_run: bool = False, force_itch: bool = False) -> i
             state["seen"][g.key] = now
             new_count += 1
             time.sleep(1)
-    if "itch" in config["sources"]:
-        run_itch_digest(config, state, dry_run, force=force_itch)
+    for name in DIGESTS:
+        if name in config["sources"]:
+            run_digest(name, config, state, dry_run, force=name in force_digests)
     if not dry_run:
         save_state(config["state_file"], state)
     print(f"[info] posted {new_count} new game(s)")
@@ -208,6 +222,7 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true", help="print instead of posting; don't save state")
     ap.add_argument("--loop", type=float, metavar="MINUTES", help="keep running, checking every N minutes")
     ap.add_argument("--itch-now", action="store_true", help="build the itch.io digest now, whatever the time")
+    ap.add_argument("--moddb-now", action="store_true", help="build the ModDB digest now, whatever the time")
     ap.add_argument("--mark-seen", action="store_true",
                     help="record everything currently free as already posted, without posting")
     args = ap.parse_args()
@@ -217,9 +232,9 @@ def main() -> None:
         state = load_state(config["state_file"])
         now = datetime.now(timezone.utc).isoformat()
         for name in config["sources"]:
-            if name == "itch":
-                from .sources import itch
-                _, keys = itch.build_digest(config, state)
+            if name in DIGESTS:
+                import importlib
+                _, keys = importlib.import_module(f".sources.{name}", __package__).build_digest(config, state)
                 for k in keys:
                     state["seen"].setdefault(k, now)
                 continue
@@ -233,7 +248,8 @@ def main() -> None:
         sys.exit("DISCORD_WEBHOOK_URL is not set (use --dry-run to test without it)")
 
     if not args.loop:
-        run_once(config, args.dry_run, args.itch_now)
+        force = frozenset(n for n, on in (("itch", args.itch_now), ("moddb", args.moddb_now)) if on)
+        run_once(config, args.dry_run, force)
         return
     while True:
         try:

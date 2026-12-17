@@ -41,10 +41,13 @@ jobs:
           DISCORD_ROLE_ID: ${{ vars.DISCORD_ROLE_ID }}
           COUNTRY: ${{ vars.COUNTRY || 'RO' }}
           CURRENCY: ${{ vars.CURRENCY || 'EUR' }}
-          ENABLED_SOURCES: ${{ vars.ENABLED_SOURCES || 'epic,steam,gog,ubisoft,humble,amazon,itch' }}
+          ENABLED_SOURCES: ${{ vars.ENABLED_SOURCES || 'epic,steam,gog,ubisoft,humble,amazon,itch,moddb' }}
           ITCH_MIN_RATING: ${{ vars.ITCH_MIN_RATING }}
           ITCH_MIN_RATINGS: ${{ vars.ITCH_MIN_RATINGS }}
           ITCH_DIGEST_HOUR_UTC: ${{ vars.ITCH_DIGEST_HOUR_UTC }}
+          MODDB_TOP_N: ${{ vars.MODDB_TOP_N }}
+          MODDB_CHART_N: ${{ vars.MODDB_CHART_N }}
+          MODDB_DIGEST_HOUR_UTC: ${{ vars.MODDB_DIGEST_HOUR_UTC }}
           STEAM_INCLUDE_DLC: ${{ vars.STEAM_INCLUDE_DLC }}
         run: python -m freegames
 

@@ -184,3 +184,98 @@ class ItchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModDBTest(unittest.TestCase):
+    def setUp(self):
+        from freegames.sources import moddb
+        self.moddb = moddb
+        self.popular = (FIX / "moddb_popular.html").read_text()
+        self.releases = (FIX / "moddb_releases.html").read_text()
+
+    def fake_fetch(self, url):
+        if "/mods/page/1?" in url:
+            return self.popular
+        if "/downloads/page/1?" in url:
+            return self.releases
+        if url.endswith("/mods/the-horse-lords-a-total-modification-for-bfme"):
+            return (FIX / "moddb_mod.html").read_text()
+        return "<html></html>"
+
+    def digest(self, state, top_n=10):
+        return self.moddb.build_digest({"moddb_top_n": top_n}, state, fetch_html=self.fake_fetch)
+
+    def test_parsers(self):
+        mods = self.moddb.parse_popular(self.popular)
+        self.assertEqual([m["path"] for m in mods][:3],
+                         ["/mods/stalker-anomaly", "/mods/the-horse-lords-a-total-modification-for-bfme", "/mods/brutal-doom"])
+        self.assertEqual(mods[0]["visits"], 19447)
+        self.assertEqual(mods[1]["game"], "Battle for Middle-earth II: Rise of the Witch King")
+        files = self.moddb.parse_releases(self.releases)
+        self.assertEqual(len(files), 4)
+        self.assertEqual(files[2]["mod_path"], "/mods/ntw6-empires")
+        self.assertEqual(files[2]["blurb"], "The full installer & all factions.")
+        self.assertEqual(files[0]["category"], "Full Version")
+
+    def test_first_run_posts_chart_but_not_releases(self):
+        payload, keys = self.digest({"seen": {}})
+        self.assertEqual(len(payload["embeds"]), 1)
+        e = payload["embeds"][0]
+        self.assertEqual(e["title"], "ModDB: the top 20 most popular mods right now")
+        self.assertEqual(e["description"].count("\n") + 1, 4)
+        self.assertIn("moddb:top:/mods/brutal-doom", keys)
+        self.assertIn("moddb:file:/mods/c3-unofficial/downloads/c3-unofficial-beta-071-macos", keys)
+
+    def test_releases_from_popular_mods_grouped_one_post(self):
+        seen = {"moddb:top:" + p: "x" for p in (
+            "/mods/stalker-anomaly", "/mods/the-horse-lords-a-total-modification-for-bfme",
+            "/mods/brutal-doom", "/mods/ntw6-empires")}
+        payload, keys = self.digest({"seen": dict(seen)})
+        self.assertEqual(len(payload["embeds"]), 1)
+        desc = payload["embeds"][0]["description"]
+        # ranked order: Brutal Doom (#3) before NTW6 (#4); unpopular C3 left out
+        self.assertLess(desc.index("Brutal Doom"), desc.index("NTW6"))
+        self.assertNotIn("C3", desc)
+        self.assertIn("+1 more file", desc)
+        self.assertEqual(desc.count("NTW6: Empires]("), 1)
+        # all files remembered, so tomorrow has nothing new
+        for k in keys:
+            seen[k] = "x"
+        self.assertIsNone(self.digest({"seen": seen})[0])
+
+    def test_top_n_limits_releases_and_newcomer_announced(self):
+        seen = {"moddb:top:/mods/stalker-anomaly": "x", "moddb:file:/mods/x/downloads/y": "x"}
+        payload, _ = self.digest({"seen": seen}, top_n=3)
+        titles = [e["title"] for e in payload["embeds"]]
+        self.assertEqual(titles, ["ModDB: new releases from popular mods", "Age of the Ring", "Brutal Doom", "NTW6: Empires"])
+        self.assertNotIn("NTW6", payload["embeds"][0]["description"])  # NTW6 is #4 here, outside top 3
+
+    def test_empty_page_raises(self):
+        with self.assertRaises(RuntimeError):
+            self.moddb.build_digest({}, {"seen": {}}, fetch_html=lambda u: "<html></html>")
+
+    def test_profile_parsed(self):
+        d = self.moddb.parse_profile((FIX / "moddb_mod.html").read_text())
+        self.assertEqual(d["developer"], "Haterade Industries")
+        self.assertEqual(d["release date"], "TBD")
+        self.assertEqual(d["genre"], "Real Time Strategy")
+        self.assertEqual(d["watchers"], "513 members")
+        self.assertTrue(d["og:description"].startswith("Tales from the Age of Men is a total conversion overhaul mod for Mount & Blade"))
+
+    def test_newcomer_gets_rich_card(self):
+        seen = {"moddb:top:/mods/stalker-anomaly": "x", "moddb:file:/mods/x/downloads/y": "x"}
+        payload, _ = self.digest({"seen": seen}, top_n=3)
+        card = next(e for e in payload["embeds"] if e["title"] == "Age of the Ring")
+        self.assertEqual(card["author"]["name"], "New in ModDB's top 20")
+        fields = {f["name"]: f["value"] for f in card["fields"]}
+        self.assertEqual(fields["Popularity"], "#2 on ModDB")
+        self.assertEqual(fields["Developer"], "Haterade Industries")
+        self.assertEqual(fields["Genre"], "Real Time Strategy · Fantasy")
+        self.assertEqual(fields["Release"], "Not released yet")
+        self.assertEqual(fields["Visits today"], "2,178")
+        self.assertTrue(card["description"].endswith("as the power…"))
+        self.assertEqual(card["image"]["url"], "https://media.moddb.com/images/mods/1/66/65170/TAOMLOGO.png")
+        # mods without a reachable page still get a card from the listing
+        doom = next(e for e in payload["embeds"] if e["title"] == "Brutal Doom")
+        self.assertIn("thumbnail", doom)
+        self.assertEqual({f["name"]: f["value"] for f in doom["fields"]}["Game"], "Doom")

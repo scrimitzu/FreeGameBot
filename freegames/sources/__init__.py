@@ -16,7 +16,9 @@ SOURCE_MODULES = {
     "humble": "humble",     # needs Playwright
     "amazon": "amazon",     # needs Playwright
     "itch": "itch",         # daily digest, not per-game posts
+    "moddb": "moddb",       # daily digest of notable mods
 }
+DIGEST_SOURCES = {"itch", "moddb"}
 BROWSER_SOURCES = {"humble", "amazon"}
 
 
