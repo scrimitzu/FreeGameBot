@@ -1,0 +1,17 @@
+{
+  "failures": {
+    "itch": 1
+  },
+  "seen": {
+    "amazon:amzn1.pg.item.08bfb8e1-91bb-468e-a10b-9604a8956d7b?ingress=amzn&ref_=SM_TheComa2BCatacomb_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "amazon:amzn1.pg.item.46877bfd-86dc-444d-bd4e-6004abf76a9c?ingress=amzn&ref_=SM_AbrissBuildtoDestroy_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "amazon:amzn1.pg.item.51cac85b-21fe-4e69-b048-3c70dfaf50d3?ingress=amzn&ref_=SM_WerewolfTheApocalypseEarthblood_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "amazon:amzn1.pg.item.5e2bfe23-c415-4cce-8634-ab6aa1ed76ae?ingress=amzn&ref_=SM_ArcadiaFallen_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "amazon:amzn1.pg.item.8082fced-7c83-4d27-a959-3e9cea09feed?ingress=amzn&ref_=SM_Bloodshed_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "amazon:amzn1.pg.item.886d058d-6e68-4f53-8e58-3044de3e6bb4?ingress=amzn&ref_=SM_WarBreeds_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "amazon:amzn1.pg.item.9b981c9b-719c-4b12-b52e-d7c47ceeabab?ingress=amzn&ref_=SM_Warhammer40000SpaceMarineMasterCraftedEdition_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "amazon:amzn1.pg.item.a5c7d537-4c60-4940-86b8-0d1c13db9163?ingress=amzn&ref_=SM_CLeM_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "epic:b5d4165634b946f2a40e5162a7b6288f:2026-12-17": "2026-12-17T18:25:58.263855+00:00",
+    "humble:stellar-end-demo-version": "2026-12-17T18:25:58.263855+00:00"
+  }
+}
