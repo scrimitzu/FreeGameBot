@@ -1,7 +1,7 @@
 {
   "failures": {
-    "itch": 2,
-    "moddb": 1
+    "itch": 3,
+    "moddb": 2
   },
   "seen": {
     "amazon:amzn1.pg.item.08bfb8e1-91bb-468e-a10b-9604a8956d7b?ingress=amzn&ref_=SM_TheComa2BCatacomb_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
@@ -12,8 +12,10 @@
     "amazon:amzn1.pg.item.886d058d-6e68-4f53-8e58-3044de3e6bb4?ingress=amzn&ref_=SM_WarBreeds_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
     "amazon:amzn1.pg.item.9b981c9b-719c-4b12-b52e-d7c47ceeabab?ingress=amzn&ref_=SM_Warhammer40000SpaceMarineMasterCraftedEdition_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
     "amazon:amzn1.pg.item.a5c7d537-4c60-4940-86b8-0d1c13db9163?ingress=amzn&ref_=SM_CLeM_S01_FGWP_CRWN": "2026-12-17T18:25:58.263855+00:00",
+    "epic:7b086ec5e2da42aa95a0197c4bea79e2:2026-12-18": "2026-12-18T19:34:42.458818+00:00",
     "epic:b5d4165634b946f2a40e5162a7b6288f:2026-12-17": "2026-12-17T18:25:58.263855+00:00",
     "gog:circle_empires": "2026-12-18T14:46:48.716736+00:00",
-    "humble:stellar-end-demo-version": "2026-12-17T18:25:58.263855+00:00"
+    "humble:stellar-end-demo-version": "2026-12-17T18:25:58.263855+00:00",
+    "steam:5711280": "2026-12-18T19:34:42.458818+00:00"
   }
 }
