@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+	<link>https://www.moddb.com/headlines</link>
+	<title>Headlines RSS feed - ModDB</title>
+	<description>Subscribe to the ModDB headlines feed.</description>
+	<item>
+		<title>Quiet Rehabilitation &#45; Out Now!</title>
+		<link>https://www.moddb.com/mods/quiet-rehabilitation/news/quiet-rehabilitation-is-now-available</link>
+		<pubDate>Wed, 02 Dec 2026 10:00:00 +0000</pubDate>
+		<guid isPermaLink="false">headlines16085</guid>
+		<description><![CDATA[<img src="https://media.moddb.com/cache/images/headlines/1/1/1/thumb_620x2000/qr.png" alt="Quiet Rehabilitation &#45; Out Now!" /><br />This Half&#45;Life 2 mod delivers a full new campaign with custom weapons &amp; maps.]]></description>
+		<enclosure url="https://media.moddb.com/cache/images/headlines/1/1/1/thumb_620x2000/qr.png" length="0" type="image/png" />
+		<media:content url="https://media.moddb.com/images/headlines/1/1/1/qr.png" type="image/png" medium="image">
+			<media:title type="plain">Quiet Rehabilitation &#45; Out Now!</media:title>
+			<media:description type="plain">This Half&#45;Life 2 mod delivers a full new campaign with custom weapons &amp; maps.</media:description>
+			<media:thumbnail url="https://media.moddb.com/cache/images/headlines/1/1/1/thumb_620x2000/qr.png" />
+		</media:content>
+	</item>
+	<item>
+		<title>A World of Ice and Fire v12</title>
+		<link>https://www.moddb.com/mods/a-world-of-ice-and-fire/news/a-world-of-ice-and-fire-v12</link>
+		<pubDate>Tue, 01 Dec 2026 22:00:00 +0000</pubDate>
+		<guid isPermaLink="false">headlines16083</guid>
+		<description><![CDATA[<img src="https://media.moddb.com/cache/images/headlines/1/1/1/thumb_620x2000/awoiaf.jpg" alt="AWOIAF" /><br />New version of this Mount &amp; Blade: Warband mod adds new quests &amp; armor.]]></description>
+		<enclosure url="https://media.moddb.com/cache/images/headlines/1/1/1/thumb_620x2000/awoiaf.jpg" length="0" type="image/jpeg" />
+	</item>
+</channel>
+</rss>

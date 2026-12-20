@@ -6,12 +6,22 @@ Needs Playwright (see freegames/browser.py).
 """
 from __future__ import annotations
 
+import re
+
 from ..browser import open_page
 from ..models import FreeGame
 
 STORE = "Humble Store"
 BASE = "https://www.humblebundle.com"
 SEARCH = BASE + "/search?sort=top-discounts"
+NON_GAME_RE = re.compile(
+    r"\b(demo|prologue|trial|playtest|beta|soundtrack|ost|artbook|art book|wallpaper|dlc|season pass|starter pack)\b",
+    re.I,
+)
+BADGE_OR_PRICE_RE = re.compile(
+    r"^(?:-\d+%|new|sale|free|dlc|bundle|pre-order|incl\.?\s*tax|[€$£¥]\s*[\d.,]+|[\d.,]+\s*[€$£¥])$",
+    re.I,
+)
 
 # Runs in the page: one entry per product tile.
 READ_TILES_JS = """
@@ -35,17 +45,35 @@ READ_TILES_JS = """
 
 def parse_tiles(tiles: list[dict]) -> list[FreeGame]:
     games = []
+    seen_keys: set[str] = set()
     for t in tiles:
-        lines = [l.strip() for l in t["text"].splitlines() if l.strip()]
+        href = (t.get("href") or "").strip()
+        if not href:
+            continue
+        clean_href = href.split("?", 1)[0].split("#", 1)[0]
+        if "/store/" not in clean_href:
+            continue  # skip non-store results (books, software, bundles)
+        lines = [l.strip() for l in (t.get("text") or "").splitlines() if l.strip()]
         if "-100%" not in lines:
             continue
-        slug = t["href"].rstrip("/").split("/")[-1]
+        title = next((l for l in lines if not BADGE_OR_PRICE_RE.match(l)), None)
+        if not title:
+            continue
+        slug = clean_href.rstrip("/").split("/")[-1]
+        if not slug:
+            continue
+        if NON_GAME_RE.search(title) or NON_GAME_RE.search(slug.replace("-", " ").replace("_", " ")):
+            continue
+        key = f"humble:{slug}"
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
         games.append(
             FreeGame(
                 store=STORE,
-                key=f"humble:{slug}",
-                title=lines[0],
-                url=BASE + t["href"] if t["href"].startswith("/") else t["href"],
+                key=key,
+                title=title,
+                url=BASE + clean_href if clean_href.startswith("/") else clean_href,
                 image=t.get("image"),
             )
         )

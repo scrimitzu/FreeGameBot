@@ -1,9 +1,11 @@
 """Offline parser tests. Run with: python -m unittest discover -s tests"""
 import json
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
+from freegames import main as bot_main
 from freegames.sources import amazon, epic, gog, humble, itch, steam, ubisoft
 
 FIX = Path(__file__).parent / "fixtures"
@@ -25,6 +27,25 @@ class EpicTest(unittest.TestCase):
         now = datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)
         self.assertEqual([g.title for g in epic.parse(self.data, now)], [])
 
+    def test_active_mystery_placeholder_and_nonzero_price_skipped_and_bundle_url(self):
+        now = datetime(2026, 12, 19, 17, 0, tzinfo=timezone.utc)
+        active_offer = [{"promotionalOffers": [{
+            "startDate": "2026-12-19T16:00:00.000Z",
+            "endDate": "2026-12-20T16:00:00.000Z",
+            "discountSetting": {"discountType": "PERCENTAGE", "discountPercentage": 0},
+        }]}]
+        payload = {"data": {"Catalog": {"searchStore": {"elements": [
+            {"id": "m1", "title": "Mystery Game 4 - Holiday Sale 2026", "productSlug": "[]",
+             "price": {"totalPrice": {"discountPrice": 0}}, "promotions": {"promotionalOffers": active_offer}},
+            {"id": "p1", "title": "Not Actually Free", "productSlug": "paid-game",
+             "price": {"totalPrice": {"discountPrice": 999}}, "promotions": {"promotionalOffers": active_offer}},
+            {"id": "b1", "title": "Trilogy Pack", "offerType": "BUNDLE", "productSlug": "trilogy-pack",
+             "price": {"totalPrice": {"discountPrice": 0}}, "promotions": {"promotionalOffers": active_offer}},
+        ]}}}}
+        [g] = epic.parse(payload, now)
+        self.assertEqual(g.title, "Trilogy Pack")
+        self.assertEqual(g.url, "https://store.epicgames.com/en-US/bundles/trilogy-pack")
+
 
 class SteamTest(unittest.TestCase):
     def test_search_keeps_only_100_percent_off(self):
@@ -45,8 +66,30 @@ class SteamTest(unittest.TestCase):
         now = datetime(2026, 12, 17, tzinfo=timezone.utc)
         end = steam.parse_end("Free to keep when you get it before 25 Dec @ 10:00am.", now)
         self.assertEqual(end, datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc))
+        end = steam.parse_end("Free to keep when you get it before Dec 25 @ 10:00am.", now)
+        self.assertEqual(end, datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc))
+        end = steam.parse_end("Free to keep when you get it before 25 Dec, 2026 @ 10:00am.", now)
+        self.assertEqual(end, datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc))
         end = steam.parse_end("Free to keep when you get it before 2 Jan @ 6:00pm.", now)
         self.assertEqual(end, datetime(2027, 1, 2, 18, 0, tzinfo=timezone.utc))
+
+    def test_reordered_search_attrs_and_hashed_og_image(self):
+        html_reordered = (
+            '<a class="search_result_row" data-ds-appid="5711280" '
+            'href="https://store.steampowered.com/app/5711280/Vampire_Party/?snr=1">'
+            '<span class="title">Vampire Party</span>'
+            '<div data-discount="100" data-price-final="0"></div></a>'
+        )
+        [row] = steam.parse_search(html_reordered)
+        self.assertEqual(row["appid"], "5711280")
+        app_html = (
+            '<meta property="og:image" content="https://shared.fastly.steamstatic.com/'
+            'store_item_assets/steam/apps/5711280/abc123hash/capsule_616x353.jpg">'
+        )
+        self.assertEqual(
+            steam.app_image(app_html, appid="5711280"),
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/5711280/abc123hash/capsule_616x353.jpg",
+        )
 
 
 class GogTest(unittest.TestCase):
@@ -62,9 +105,25 @@ class GogTest(unittest.TestCase):
         self.assertEqual(g.ends_at.year, 2025)
 
     def test_component_giveaway_without_title(self):
-        page = '<giveaway><a href="https://www.gog.com/en/game/other_game" class="giveaway__overlay-link"></a></giveaway>'
+        page = (
+            '<giveaway><a href="https://www.gog.com/en/game/other_game" class="giveaway__overlay-link"></a>'
+            '<picture class="giveaway__image">'
+            '<source srcset="https://images.gog-statics.com/abc_giveaway_943x418.jpg, '
+            'https://images.gog-statics.com/abc_giveaway_943x418_2x.jpg 2x" type="image/jpeg">'
+            '<img alt="Other Game giveaway"></picture></giveaway>'
+        )
         [g] = gog.parse_homepage(page)
         self.assertEqual(g.title, "Other Game")
+        self.assertEqual(g.image, "https://images.gog-statics.com/abc_giveaway_943x418_2x.jpg")
+
+    def test_hash_giveaway_link_uses_title_slug_for_key(self):
+        page = (
+            '<a class="giveaway-banner" href="/#giveaway">'
+            '<span class="giveaway-banner__title">Claim Circle Empires</span></a>'
+        )
+        [g] = gog.parse_homepage(page)
+        self.assertEqual(g.key, "gog:circle_empires")
+        self.assertEqual(g.url, "https://www.gog.com/#giveaway")
 
     def test_no_giveaway(self):
         self.assertEqual(gog.parse_homepage('<style>--c-giveaway-background: red</style>'), [])
@@ -72,20 +131,29 @@ class GogTest(unittest.TestCase):
     def test_catalog_only_zero_price_discounted(self):
         data = {"products": [
             {"id": "1", "slug": "free_one", "title": "Free One",
+             "storeLink": "/en/game/free_one", "coverHorizontal": "//images.gog-statics.com/free.jpg",
              "price": {"base": "9,99 €", "discount": "-100%", "finalMoney": {"amount": "0.00"}}},
             {"id": "2", "slug": "cheap", "title": "Cheap",
              "price": {"base": "5,99 €", "discount": "-85%", "finalMoney": {"amount": "0.89"}}},
+            {"id": "3", "slug": "some_game_demo", "title": "Some Game Demo",
+             "price": {"base": "0,00 €", "discount": "-100%", "finalMoney": {"amount": "0.00"}}},
         ]}
-        self.assertEqual([g.title for g in gog.parse_catalog(data)], ["Free One"])
+        [g] = gog.parse_catalog(data)
+        self.assertEqual(g.title, "Free One")
+        self.assertEqual(g.url, "https://www.gog.com/en/game/free_one")
+        self.assertEqual(g.image, "https://images.gog-statics.com/free.jpg")
 
 
 class HumbleTest(unittest.TestCase):
     def test_only_100_percent_tiles(self):
         tiles = [  # shape returned by READ_TILES_JS on the live page (Dec 2026)
             {"href": "/store/stellar-end-demo-version", "text": "Stellar End Demo Version", "image": None},
+            {"href": "/store/stellar-end-demo-version", "text": "Stellar End Demo Version\n-100%\n€0.00", "image": None},
+            {"href": "/store/cool-game-soundtrack", "text": "Cool Game Soundtrack\n-100%\n€0.00", "image": None},
+            {"href": "/books/some-ebook", "text": "Some Ebook\n-100%\n€0.00", "image": None},
             {"href": "/store/the-black-within", "text": "The Black Within\n-96%\n€0.51\nincl. tax",
              "image": "https://hb-prd.imgix.net/product-media/a.jpg"},
-            {"href": "/store/some-giveaway", "text": "Some Giveaway\n-100%\n€0.00\nincl. tax",
+            {"href": "/store/some-giveaway?hmb_source=search", "text": "SALE\nSome Giveaway\n-100%\n€0.00\nincl. tax",
              "image": "https://hb-prd.imgix.net/product-media/b.jpg"},
         ]
         [g] = humble.parse_tiles(tiles)
@@ -96,12 +164,16 @@ class HumbleTest(unittest.TestCase):
 class AmazonTest(unittest.TestCase):
     def test_offers(self):
         offers = [
-            {"href": "/claims/cool-game/dp/amzn1.pg.item.123", "title": "  Cool Game \n", "image": "https://m.media-amazon.com/x.jpg"},
+            {"href": "/claims/cool-game/dp/amzn1.pg.item.123?ingress=amzn&ref_=SM_CoolGame",
+             "title": "  Cool Game \n", "image": "https://m.media-amazon.com/x.jpg"},
+            {"href": "/claims/cool-game/dp/amzn1.pg.item.123?ingress=amzn&ref_=SM_DifferentRef",
+             "title": "Cool Game", "image": "https://m.media-amazon.com/x.jpg"},
             {"href": "/claims/x", "title": "", "image": None},
         ]
         [g] = amazon.parse_offers(offers)
         self.assertEqual(g.title, "Cool Game")
-        self.assertEqual(g.url, "https://luna.amazon.com/claims/cool-game/dp/amzn1.pg.item.123")
+        self.assertEqual(g.key, "amazon:amzn1.pg.item.123")
+        self.assertEqual(g.url, "https://luna.amazon.com/claims/cool-game/dp/amzn1.pg.item.123?ingress=amzn&ref_=SM_CoolGame")
 
 
 class UbisoftTest(unittest.TestCase):
@@ -112,17 +184,25 @@ class UbisoftTest(unittest.TestCase):
             {"id": "b", "name": "Riders Republic", "promotion_percentage": 90, "price": {"GBP": 3.5},
              "product_type": "Games", "link": "https://store.ubisoft.com/uk/riders-republic/b.html"},
             {"id": "c", "name": "Some DLC", "promotion_percentage": 100, "price": {"GBP": 0}, "product_type": "DLCs"},
+            {"id": "d", "name": "Star Wars Demo", "promotion_percentage": 100, "price": {"GBP": 0},
+             "product_type": "Games", "link": "https://store.ubisoft.com/uk/demo/d.html"},
+            {"id": "e", "name": None, "promotion_percentage": 100, "price": {"GBP": 0}, "product_type": "Games"},
         ]
         [g] = ubisoft.parse_store_hits(hits)
         self.assertEqual((g.title, g.original_price), ("Free One", "19.99 GBP"))
 
     def test_news_giveaway(self):
+        now = datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc)
         data = {"news": [
             {"newsId": "1", "type": "Giveaway", "title": "Get Assassin's Creed for free",
              "links": [{"param": "https://register.ubisoft.com/x"}], "expirationDate": "2026-12-24T15:00:00Z"},
             {"newsId": "2", "type": "News", "title": "Patch notes"},
+            {"newsId": "3", "type": "Giveaway", "title": "Old Giveaway",
+             "links": [{"param": "https://register.ubisoft.com/old"}], "expirationDate": "2026-12-10T15:00:00Z"},
+            {"newsId": "4", "type": "Giveaway", "title": "Play Free Weekend & Merch Giveaway",
+             "links": [{"param": "https://register.ubisoft.com/wknd"}], "expirationDate": "2026-12-24T15:00:00Z"},
         ]}
-        [g] = ubisoft.parse_news(data)
+        [g] = ubisoft.parse_news(data, now=now)
         self.assertEqual(g.url, "https://register.ubisoft.com/x")
         self.assertEqual(g.ends_at.day, 24)
 
@@ -181,6 +261,44 @@ class ItchTest(unittest.TestCase):
         low = self.sale_html.replace("4.82 average rating from 213", "3.50 average rating from 213")
         self.assertEqual(itch.pick_sales(itch.parse_cells(low), {}, 4.0, 20), [])
 
+    def test_parse_reordered_attributes(self):
+        # Live itch.io HTML frequently puts class before data-game_id/href and inserts
+        # dir="auto" or title="..." between attributes.
+        reordered = (
+            '<div class="game_cell has_cover lazy_images" data-game_id="2077106" dir="auto">'
+            '<div class="game_thumb"><a href="https://studio.itch.io/test-game" class="thumb_link game_link">'
+            '<img height="250" class="lazy_loaded" data-lazy_src="https://img.itch.zone/cover.png" width="315"/></a></div>'
+            '<div class="game_cell_data"><div class="game_title">'
+            '<a data-action="game_grid" class="title game_link" href="https://studio.itch.io/test-game" data-label="game:2077106:title">Test &amp; Game</a>'
+            '<a href="/s/236958/winter-sale" title="Pay $0 or more" class="price_tag meta_tag sale"><div class="sale_tag">-100%</div></a>'
+            '</div>'
+            '<div class="game_text" title="Great game">Great game</div>'
+            '<div class="game_author"><a href="https://studio.itch.io" data-action="game_grid">Studio &amp; Co</a></div>'
+            '<div class="game_rating" tabindex="0" data-tooltip="4.91 average rating from 6,308 total ratings"></div>'
+            '</div></div>'
+        )
+        [c] = itch.parse_cells(reordered)
+        self.assertEqual(c["id"], "2077106")
+        self.assertEqual(c["title"], "Test & Game")
+        self.assertEqual(c["url"], "https://studio.itch.io/test-game")
+        self.assertEqual(c["sale_path"], "/s/236958/winter-sale")
+        self.assertEqual(c["sale_id"], "236958")
+        self.assertEqual(c["sale_pct"], 100)
+        self.assertEqual(c["rating"], 4.91)
+        self.assertEqual(c["ratings"], 6308)
+        self.assertEqual(c["image"], "https://img.itch.zone/cover.png")
+        self.assertEqual(c["blurb"], "Great game")
+        self.assertEqual(c["author"], "Studio & Co")
+
+    def test_empty_top_list_raises(self):
+        def empty_top(url):
+            if "on-sale" in url:
+                return {"content": self.sale_html, "num_items": 2}
+            return {"content": "", "num_items": 0}
+
+        with self.assertRaises(RuntimeError):
+            itch.build_digest({}, {"seen": {}}, fetch_json=empty_top, end_lookup=lambda p: None)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -190,92 +308,118 @@ class ModDBTest(unittest.TestCase):
     def setUp(self):
         from freegames.sources import moddb
         self.moddb = moddb
-        self.popular = (FIX / "moddb_popular.html").read_text()
-        self.releases = (FIX / "moddb_releases.html").read_text()
+        self.rss = (FIX / "moddb_headlines.xml").read_text(encoding="utf-8")
 
-    def fake_fetch(self, url):
-        if "/mods/page/1?" in url:
-            return self.popular
-        if "/downloads/page/1?" in url:
-            return self.releases
-        if url.endswith("/mods/the-horse-lords-a-total-modification-for-bfme"):
-            return (FIX / "moddb_mod.html").read_text()
-        return "<html></html>"
+    def test_parse_feed(self):
+        items = self.moddb.parse_feed(self.rss)
+        self.assertEqual(len(items), 2)
+        first, second = items
+        self.assertEqual(first["guid"], "headlines16085")
+        self.assertEqual(first["title"], "Quiet Rehabilitation - Out Now!")
+        self.assertEqual(first["image"], "https://media.moddb.com/images/headlines/1/1/1/qr.png")
+        self.assertIn("Half-Life 2 mod", first["description"])
+        self.assertIn("custom weapons & maps", first["description"])
+        self.assertEqual(first["published_at"], datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc))
+        # Second item has no media:content, falls back to enclosure image & CDATA text
+        self.assertEqual(second["image"], "https://media.moddb.com/cache/images/headlines/1/1/1/thumb_620x2000/awoiaf.jpg")
+        self.assertIn("Mount & Blade: Warband", second["description"])
 
-    def digest(self, state, top_n=10):
-        return self.moddb.build_digest({"moddb_top_n": top_n}, state, fetch_html=self.fake_fetch)
-
-    def test_parsers(self):
-        mods = self.moddb.parse_popular(self.popular)
-        self.assertEqual([m["path"] for m in mods][:3],
-                         ["/mods/stalker-anomaly", "/mods/the-horse-lords-a-total-modification-for-bfme", "/mods/brutal-doom"])
-        self.assertEqual(mods[0]["visits"], 19447)
-        self.assertEqual(mods[1]["game"], "Battle for Middle-earth II: Rise of the Witch King")
-        files = self.moddb.parse_releases(self.releases)
-        self.assertEqual(len(files), 4)
-        self.assertEqual(files[2]["mod_path"], "/mods/ntw6-empires")
-        self.assertEqual(files[2]["blurb"], "The full installer & all factions.")
-        self.assertEqual(files[0]["category"], "Full Version")
-
-    def test_first_run_posts_chart_but_not_releases(self):
-        payload, keys = self.digest({"seen": {}})
+    def test_first_run_posts_summary_and_remembers_keys(self):
+        payload, keys = self.moddb.build_digest({}, {"seen": {}}, fetch_xml=lambda u: self.rss)
         self.assertEqual(len(payload["embeds"]), 1)
         e = payload["embeds"][0]
-        self.assertEqual(e["title"], "ModDB: the top 20 most popular mods right now")
-        self.assertEqual(e["description"].count("\n") + 1, 4)
-        self.assertIn("moddb:top:/mods/brutal-doom", keys)
-        self.assertIn("moddb:file:/mods/c3-unofficial/downloads/c3-unofficial-beta-071-macos", keys)
+        self.assertEqual(e["title"], "ModDB: latest featured mod headlines")
+        self.assertIn("Quiet Rehabilitation - Out Now!", e["description"])
+        self.assertIn("A World of Ice and Fire v12", e["description"])
+        self.assertEqual(keys, ["moddb:headline:headlines16085", "moddb:headline:headlines16083"])
 
-    def test_releases_from_popular_mods_grouped_one_post(self):
-        seen = {"moddb:top:" + p: "x" for p in (
-            "/mods/stalker-anomaly", "/mods/the-horse-lords-a-total-modification-for-bfme",
-            "/mods/brutal-doom", "/mods/ntw6-empires")}
-        payload, keys = self.digest({"seen": dict(seen)})
+    def test_subsequent_run_posts_only_new_headline_cards(self):
+        seen = {"moddb:headline:headlines16083": "2026-12-01T22:00:00+00:00"}
+        payload, keys = self.moddb.build_digest({}, {"seen": dict(seen)}, fetch_xml=lambda u: self.rss)
+        self.assertEqual(keys, ["moddb:headline:headlines16085"])
         self.assertEqual(len(payload["embeds"]), 1)
-        desc = payload["embeds"][0]["description"]
-        # ranked order: Brutal Doom (#3) before NTW6 (#4); unpopular C3 left out
-        self.assertLess(desc.index("Brutal Doom"), desc.index("NTW6"))
-        self.assertNotIn("C3", desc)
-        self.assertIn("+1 more file", desc)
-        self.assertEqual(desc.count("NTW6: Empires]("), 1)
-        # all files remembered, so tomorrow has nothing new
-        for k in keys:
-            seen[k] = "x"
-        self.assertIsNone(self.digest({"seen": seen})[0])
+        card = payload["embeds"][0]
+        self.assertEqual(card["author"]["name"], "ModDB Spotlight")
+        self.assertEqual(card["title"], "Quiet Rehabilitation - Out Now!")
+        self.assertEqual(card["image"]["url"], "https://media.moddb.com/images/headlines/1/1/1/qr.png")
+        self.assertEqual(card["timestamp"], "2026-12-02T10:00:00+00:00")
+        # Once remembered, nothing new is posted
+        seen["moddb:headline:headlines16085"] = "2026-12-02T10:00:00+00:00"
+        self.assertEqual(self.moddb.build_digest({}, {"seen": seen}, fetch_xml=lambda u: self.rss), (None, []))
 
-    def test_top_n_limits_releases_and_newcomer_announced(self):
-        seen = {"moddb:top:/mods/stalker-anomaly": "x", "moddb:file:/mods/x/downloads/y": "x"}
-        payload, _ = self.digest({"seen": seen}, top_n=3)
-        titles = [e["title"] for e in payload["embeds"]]
-        self.assertEqual(titles, ["ModDB: new releases from popular mods", "Age of the Ring", "Brutal Doom", "NTW6: Empires"])
-        self.assertNotIn("NTW6", payload["embeds"][0]["description"])  # NTW6 is #4 here, outside top 3
-
-    def test_empty_page_raises(self):
+    def test_empty_or_invalid_feed_raises(self):
         with self.assertRaises(RuntimeError):
-            self.moddb.build_digest({}, {"seen": {}}, fetch_html=lambda u: "<html></html>")
+            self.moddb.build_digest({}, {"seen": {}}, fetch_xml=lambda u: "<rss><channel></channel></rss>")
+        with self.assertRaises(RuntimeError):
+            self.moddb.build_digest({}, {"seen": {}}, fetch_xml=lambda u: "<html>not xml")
 
-    def test_profile_parsed(self):
-        d = self.moddb.parse_profile((FIX / "moddb_mod.html").read_text())
-        self.assertEqual(d["developer"], "Haterade Industries")
-        self.assertEqual(d["release date"], "TBD")
-        self.assertEqual(d["genre"], "Real Time Strategy")
-        self.assertEqual(d["watchers"], "513 members")
-        self.assertTrue(d["og:description"].startswith("Tales from the Age of Men is a total conversion overhaul mod for Mount & Blade"))
 
-    def test_newcomer_gets_rich_card(self):
-        seen = {"moddb:top:/mods/stalker-anomaly": "x", "moddb:file:/mods/x/downloads/y": "x"}
-        payload, _ = self.digest({"seen": seen}, top_n=3)
-        card = next(e for e in payload["embeds"] if e["title"] == "Age of the Ring")
-        self.assertEqual(card["author"]["name"], "New in ModDB's top 20")
-        fields = {f["name"]: f["value"] for f in card["fields"]}
-        self.assertEqual(fields["Popularity"], "#2 on ModDB")
-        self.assertEqual(fields["Developer"], "Haterade Industries")
-        self.assertEqual(fields["Genre"], "Real Time Strategy · Fantasy")
-        self.assertEqual(fields["Release"], "Not released yet")
-        self.assertEqual(fields["Visits today"], "2,178")
-        self.assertTrue(card["description"].endswith("as the power…"))
-        self.assertEqual(card["image"]["url"], "https://media.moddb.com/images/mods/1/66/65170/TAOMLOGO.png")
-        # mods without a reachable page still get a card from the listing
-        doom = next(e for e in payload["embeds"] if e["title"] == "Brutal Doom")
-        self.assertIn("thumbnail", doom)
-        self.assertEqual({f["name"]: f["value"] for f in doom["fields"]}["Game"], "Doom")
+class MainTest(unittest.TestCase):
+    def test_load_state_migrates_legacy_amazon_keys_and_save_handles_naive_dates(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "state.json"
+            p.write_text(json.dumps({
+                "seen": {
+                    "amazon:amzn1.pg.item.123?ingress=amzn&ref_=SM_Foo": "2026-12-19T10:00:00",
+                    "moddb:headline:h1": "2020-01-01T00:00:00+00:00",
+                    "steam:old": "2020-01-01T00:00:00+00:00",
+                }
+            }), encoding="utf-8")
+            state = bot_main.load_state(p)
+            self.assertIn("amazon:amzn1.pg.item.123", state["seen"])
+            self.assertNotIn("amazon:amzn1.pg.item.123?ingress=amzn&ref_=SM_Foo", state["seen"])
+            bot_main.save_state(p, state)
+            saved = json.loads(p.read_text(encoding="utf-8"))
+            self.assertIn("amazon:amzn1.pg.item.123", saved["seen"])
+            self.assertIn("moddb:headline:h1", saved["seen"])
+            self.assertNotIn("steam:old", saved["seen"])
+
+    def test_chunk_payload_splits_large_embed_batches(self):
+        embeds = [{"title": f"Item {i}", "description": "x" * 1500} for i in range(6)]
+        parts = bot_main._chunk_payload({"content": "<@&1> ping", "embeds": embeds}, max_embeds=10, max_chars=5500)
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(len(parts[0]["embeds"]), 3)
+        self.assertEqual(len(parts[1]["embeds"]), 3)
+        self.assertIn("content", parts[0])
+        self.assertNotIn("content", parts[1])
+
+    def test_digest_catches_up_immediately_after_failures_before_scheduled_hour(self):
+        from unittest import mock
+
+        posted = []
+        state = {"seen": {}, "failures": {"moddb": 5}}
+        cfg = {"webhook": "https://discord.invalid/w", "role_id": "", "moddb_digest_hour_utc": 16}
+        early_morning = datetime(2026, 12, 20, 1, 0, tzinfo=timezone.utc)
+        fake_mod = mock.Mock()
+        fake_mod.build_digest.return_value = ({"embeds": [{"title": "ModDB"}]}, ["moddb:headline:1"])
+
+        with mock.patch("importlib.import_module", return_value=fake_mod), \
+             mock.patch.object(bot_main, "post_webhook", side_effect=lambda w, p: posted.append(p)):
+            bot_main.run_digest("moddb", cfg, state, dry_run=False, now=early_morning)
+            # Caught up immediately even at 01:00 UTC (< 16:00), cleared failures, stamped yesterday
+            self.assertEqual(len(posted), 1)
+            self.assertNotIn("moddb", state["failures"])
+            self.assertEqual(state["moddb_last_digest"], "2026-12-19")
+            # Next run 30 minutes later skips (still before 16:00, no failures)
+            bot_main.run_digest("moddb", cfg, state, dry_run=False, now=datetime(2026, 12, 20, 1, 30, tzinfo=timezone.utc))
+            self.assertEqual(len(posted), 1)
+            # Scheduled 16:00 UTC run still fires later today
+            bot_main.run_digest("moddb", cfg, state, dry_run=False, now=datetime(2026, 12, 20, 16, 0, tzinfo=timezone.utc))
+            self.assertEqual(len(posted), 2)
+            self.assertEqual(state["moddb_last_digest"], "2026-12-20")
+
+    def test_announce_update_posts_embed_on_push(self):
+        from unittest import mock
+
+        posted = []
+        cfg = {
+            "webhook": "https://discord.invalid/w",
+            "update_commit": "abcdef1234567890",
+            "update_message": "Fix itch.io and ModDB\n\nExtra details",
+        }
+        with mock.patch.object(bot_main, "post_webhook", side_effect=lambda w, p: posted.append(p)):
+            bot_main.announce_update(cfg, dry_run=False)
+        self.assertEqual(len(posted), 1)
+        e = posted[0]["embeds"][0]
+        self.assertEqual(e["title"], "FreeGameBot updated")
+        self.assertIn("Fix itch.io and ModDB (`abcdef1`)", e["description"])

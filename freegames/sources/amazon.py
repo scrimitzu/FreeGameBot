@@ -29,17 +29,24 @@ READ_OFFERS_JS = """
 
 def parse_offers(offers: list[dict]) -> list[FreeGame]:
     games = []
+    seen_keys: set[str] = set()
     for o in offers:
         title = " ".join((o.get("title") or "").split())
         if not title:
             continue
-        href = o.get("href") or ""
+        href = (o.get("href") or "").strip()
         url = href if href.startswith("http") else (BASE + href if href else CLAIMS)
-        slug = href.rstrip("/").split("/")[-1] or title.lower().replace(" ", "-")
+        # Strip ?ingress=...&ref_=... tracking params so key stays stable across ref rotations.
+        clean_path = href.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        slug = clean_path.split("/")[-1] or title.lower().replace(" ", "-")
+        key = f"amazon:{slug}"
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
         games.append(
             FreeGame(
                 store=STORE,
-                key=f"amazon:{slug}",
+                key=key,
                 title=title,
                 url=url,
                 image=o.get("image"),

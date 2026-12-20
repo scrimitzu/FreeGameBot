@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -11,6 +13,7 @@ USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36 free-games-alerter"
 )
+RETRYABLE_HTTP = frozenset({429, 500, 502, 503, 504})
 
 
 @dataclass
@@ -28,10 +31,22 @@ class FreeGame:
     extra: dict = field(default_factory=dict)
 
 
-def http_get(url: str, *, headers: Optional[dict] = None, timeout: int = 30) -> str:
+def http_get(url: str, *, headers: Optional[dict] = None, timeout: int = 30, retries: int = 2) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRYABLE_HTTP or attempt == retries:
+                raise
+            wait = min(float(e.headers.get("Retry-After") or (1.5 * (attempt + 1))), 10.0)
+            time.sleep(wait)
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == retries:
+                raise
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(f"Failed to fetch {url}")
 
 
 def http_get_json(url: str, **kw):

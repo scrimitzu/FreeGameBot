@@ -18,23 +18,31 @@ FEED = (
     "?locale=en-US&country={country}&allowCountries={country}"
 )
 FREE_PAGE = "https://store.epicgames.com/en-US/free-games"
+MYSTERY_RE = re.compile(r"^mystery game\b", re.I)
 
 
 def _dt(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def _slug(e: dict) -> Optional[str]:
+def _slug_and_kind(e: dict) -> tuple[Optional[str], str]:
     for m in (e.get("catalogNs") or {}).get("mappings") or []:
         if m.get("pageSlug"):
-            return m["pageSlug"]
+            kind = "bundles" if m.get("pageType") == "bundle" else "p"
+            return m["pageSlug"], kind
     for m in e.get("offerMappings") or []:
         if m.get("pageSlug"):
-            return m["pageSlug"]
+            kind = "bundles" if m.get("pageType") == "bundle" else "p"
+            return m["pageSlug"], kind
     slug = e.get("productSlug")
     if slug and slug not in ("[]", "") and not re.fullmatch(r"[0-9a-f]{32}", slug):
-        return slug.removesuffix("/home")
-    return None
+        kind = "bundles" if e.get("offerType") == "BUNDLE" else "p"
+        return slug.removesuffix("/home"), kind
+    return None, "p"
+
+
+def _slug(e: dict) -> Optional[str]:
+    return _slug_and_kind(e)[0]
 
 
 def _image(e: dict) -> Optional[str]:
@@ -48,7 +56,14 @@ def _image(e: dict) -> Optional[str]:
 def parse(data: dict, now: Optional[datetime] = None) -> list[FreeGame]:
     now = now or datetime.now(timezone.utc)
     games = []
+    seen_keys: set[str] = set()
     for e in data["data"]["Catalog"]["searchStore"]["elements"]:
+        title = (e.get("title") or "").strip()
+        if not title or MYSTERY_RE.match(title):
+            continue  # wait until Epic reveals the actual title
+        price = (e.get("price") or {}).get("totalPrice") or {}
+        if price.get("discountPrice") not in (None, 0):
+            continue
         promos = (e.get("promotions") or {}).get("promotionalOffers") or []
         for block in promos:
             for offer in block.get("promotionalOffers") or []:
@@ -56,15 +71,18 @@ def parse(data: dict, now: Optional[datetime] = None) -> list[FreeGame]:
                 start, end = _dt(offer["startDate"]), _dt(offer["endDate"])
                 if pct != 0 or not (start <= now < end):
                     continue
-                slug = _slug(e)
-                price = (e.get("price") or {}).get("totalPrice") or {}
+                key = f"epic:{e['id']}:{offer['startDate'][:10]}"
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                slug, kind = _slug_and_kind(e)
                 fmt = (price.get("fmtPrice") or {}).get("originalPrice")
                 games.append(
                     FreeGame(
                         store=STORE,
-                        key=f"epic:{e['id']}:{offer['startDate'][:10]}",
-                        title=e["title"],
-                        url=f"https://store.epicgames.com/en-US/p/{slug}" if slug else FREE_PAGE,
+                        key=key,
+                        title=title,
+                        url=f"https://store.epicgames.com/en-US/{kind}/{slug}" if slug else FREE_PAGE,
                         image=_image(e),
                         ends_at=end,
                         original_price=fmt if fmt and fmt not in ("0", "Free") else None,

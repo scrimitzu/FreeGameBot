@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 
 from .models import USER_AGENT, FreeGame
 from .sources import SOURCE_MODULES, get_fetch
@@ -29,7 +30,7 @@ COLORS = {
 }
 FAIL_ALERT_AFTER = 6       # consecutive failed checks of one store before warning in Discord
 FORGET_AFTER_DAYS = 120    # drop old entries from the state file
-KEEP_FOREVER = ("itch:top:", "moddb:top:")
+KEEP_FOREVER = ("itch:top:", "moddb:top:", "moddb:headline:")
 
 
 def load_config() -> dict:
@@ -48,27 +49,48 @@ def load_config() -> dict:
         "moddb_top_n": int(os.environ.get("MODDB_TOP_N") or 10),
         "moddb_chart_n": int(os.environ.get("MODDB_CHART_N") or 20),
         "moddb_digest_hour_utc": int(os.environ.get("MODDB_DIGEST_HOUR_UTC") or 16),
+        "update_commit": os.environ.get("BOT_UPDATE_COMMIT", "").strip(),
+        "update_message": os.environ.get("BOT_UPDATE_MESSAGE", "").strip(),
     }
 
 
 def load_state(path: Path) -> dict:
     if path.exists():
-        state = json.loads(path.read_text())
+        state = json.loads(path.read_text(encoding="utf-8"))
     else:
         state = {}
-    state.setdefault("seen", {})
+    seen = state.setdefault("seen", {})
+    # Migrate legacy Amazon keys that included ?ingress=...&ref_=... tracking params
+    # so stripping query params in amazon.py never re-posts already-announced games.
+    for k in list(seen):
+        if k.startswith("amazon:") and "?" in k:
+            clean = k.split("?", 1)[0]
+            seen.setdefault(clean, seen.pop(k))
     state.setdefault("failures", {})
     return state
 
 
+def _parse_seen_time(value: str) -> Optional[datetime]:
+    try:
+        dt = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def save_state(path: Path, state: dict) -> None:
     cutoff = datetime.now(timezone.utc) - timedelta(days=FORGET_AFTER_DAYS)
-    # Top-10 entries are kept forever so a game or mod is never announced twice.
-    state["seen"] = {
-        k: v for k, v in state["seen"].items()
-        if k.startswith(KEEP_FOREVER) or datetime.fromisoformat(v) >= cutoff
-    }
-    path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+    # Top-10 and headline entries are kept forever so a game or mod is never announced twice.
+    kept = {}
+    for k, v in state["seen"].items():
+        if k.startswith(KEEP_FOREVER):
+            kept[k] = v
+            continue
+        dt = _parse_seen_time(v)
+        if dt is None or dt >= cutoff:
+            kept[k] = v
+    state["seen"] = kept
+    path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def build_embed(g: FreeGame) -> dict:
@@ -83,7 +105,7 @@ def build_embed(g: FreeGame) -> dict:
     embed = {
         "title": g.title[:256],
         "url": g.url,
-        "description": "\n".join(lines) or "Free to claim and keep.",
+        "description": ("\n".join(lines) or "Free to claim and keep.")[:4096],
         "color": COLORS.get(g.store, 0x5865F2),
         "author": {"name": g.store},
         "footer": {"text": "Free to keep"},
@@ -93,8 +115,43 @@ def build_embed(g: FreeGame) -> dict:
     return embed
 
 
-def post_webhook(webhook: str, payload: dict) -> None:
-    body = json.dumps(payload).encode()
+def _embed_chars(embed: dict) -> int:
+    total = len(embed.get("title") or "") + len(embed.get("description") or "")
+    total += len((embed.get("footer") or {}).get("text") or "")
+    total += len((embed.get("author") or {}).get("name") or "")
+    for f in embed.get("fields") or []:
+        total += len(f.get("name") or "") + len(f.get("value") or "")
+    return total
+
+
+def _chunk_payload(payload: dict, max_embeds: int = 10, max_chars: int = 5500) -> list[dict]:
+    """Split payloads that exceed Discord's 10-embed or 6,000-character total embed limit."""
+    embeds = payload.get("embeds")
+    if not embeds:
+        return [payload]
+    chunks: list[list[dict]] = []
+    cur: list[dict] = []
+    cur_chars = 0
+    for e in embeds:
+        c = _embed_chars(e)
+        if cur and (len(cur) >= max_embeds or cur_chars + c > max_chars):
+            chunks.append(cur)
+            cur, cur_chars = [], 0
+        cur.append(e)
+        cur_chars += c
+    if cur:
+        chunks.append(cur)
+    out = []
+    for i, chunk in enumerate(chunks):
+        part = {**payload, "embeds": chunk}
+        if i > 0:
+            part.pop("content", None)  # only ping once
+        out.append(part)
+    return out
+
+
+def _post_one(webhook: str, payload: dict) -> None:
+    body = json.dumps(payload).encode("utf-8")
     for attempt in range(5):
         req = urllib.request.Request(
             webhook,
@@ -110,8 +167,23 @@ def post_webhook(webhook: str, payload: dict) -> None:
                 retry = json.loads(e.read() or b"{}").get("retry_after", 2)
                 time.sleep(float(retry) + 0.5)
                 continue
+            if e.code in (500, 502, 503, 504) and attempt < 4:
+                time.sleep(2.0 * (attempt + 1))
+                continue
             raise RuntimeError(f"Discord webhook returned {e.code}: {e.read()[:300]!r}") from e
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 4:
+                raise
+            time.sleep(2.0 * (attempt + 1))
     raise RuntimeError("Discord webhook kept rate limiting us")
+
+
+def post_webhook(webhook: str, payload: dict) -> None:
+    parts = _chunk_payload(payload)
+    for i, part in enumerate(parts):
+        _post_one(webhook, part)
+        if i + 1 < len(parts):
+            time.sleep(1)
 
 
 def announce(config: dict, game: FreeGame, dry_run: bool) -> None:
@@ -123,6 +195,28 @@ def announce(config: dict, game: FreeGame, dry_run: bool) -> None:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return
     post_webhook(config["webhook"], payload)
+
+
+def announce_update(config: dict, dry_run: bool) -> None:
+    msg = (config.get("update_message") or "").strip()
+    if not msg:
+        return
+    subject = msg.splitlines()[0].strip()
+    sha = (config.get("update_commit") or "")[:7]
+    tag = f" (`{sha}`)" if sha else ""
+    payload = {
+        "embeds": [{
+            "title": "FreeGameBot updated",
+            "description": f"{subject}{tag}\nChecking all stores and catching up on any missed alerts now."[:4096],
+            "color": 0x57F287,
+        }],
+        "allowed_mentions": {"parse": []},
+    }
+    if dry_run:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    if config.get("webhook"):
+        post_webhook(config["webhook"], payload)
 
 
 def _record_failure(config: dict, state: dict, name: str, dry_run: bool) -> None:
@@ -141,7 +235,11 @@ def _record_failure(config: dict, state: dict, name: str, dry_run: bool) -> None
 
 def _record_success(config: dict, state: dict, name: str, dry_run: bool) -> None:
     if state["failures"].pop(name, 0) >= FAIL_ALERT_AFTER and config["webhook"] and not dry_run:
-        post_webhook(config["webhook"], {"content": f":white_check_mark: The **{name}** check works again."})
+        post_webhook(
+            config["webhook"],
+            {"content": f":white_check_mark: The **{name}** check works again.",
+             "allowed_mentions": {"parse": []}},
+        )
 
 
 DIGESTS = {
@@ -151,14 +249,16 @@ DIGESTS = {
 }
 
 
-def run_digest(name: str, config: dict, state: dict, dry_run: bool, force: bool = False) -> None:
+def run_digest(name: str, config: dict, state: dict, dry_run: bool, force: bool = False,
+               now: Optional[datetime] = None) -> None:
     import importlib
 
     hour_key, last_key, ping = DIGESTS[name]
     module = importlib.import_module(f".sources.{name}", __package__)
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     today = now.date().isoformat()
-    if not force and (state.get(last_key) == today or now.hour < config[hour_key]):
+    catching_up = state["failures"].get(name, 0) > 0 or not state.get(last_key)
+    if not force and not catching_up and (state.get(last_key) == today or now.hour < config[hour_key]):
         return
     try:
         payload, keys = module.build_digest(config, state, now)
@@ -174,45 +274,58 @@ def run_digest(name: str, config: dict, state: dict, dry_run: bool, force: bool 
         if dry_run:
             print(json.dumps(payload, indent=2, ensure_ascii=False))
         else:
-            post_webhook(config["webhook"], payload)
+            try:
+                post_webhook(config["webhook"], payload)
+            except Exception:
+                print(f"[error] {name}: failed to post digest to Discord:", file=sys.stderr)
+                traceback.print_exc()
+                return
     print(f"[info] {name}: digest {'posted' if payload else 'had nothing new'}, {len(keys)} entr(ies) remembered")
     stamp = now.isoformat()
     for k in keys:
         state["seen"].setdefault(k, stamp)
-    state[last_key] = today
+    # If we caught up before today's scheduled digest hour, stamp yesterday so we don't
+    # re-run every 30 min, while still running today's normal digest on schedule.
+    if now.hour < config[hour_key] and not force:
+        state[last_key] = (now.date() - timedelta(days=1)).isoformat()
+    else:
+        state[last_key] = today
 
 
 def run_once(config: dict, dry_run: bool = False, force_digests: frozenset = frozenset()) -> int:
     state = load_state(config["state_file"])
     now = datetime.now(timezone.utc).isoformat()
     new_count = 0
-    for name in config["sources"]:
-        if name in DIGESTS:
-            continue  # daily digests, handled below
-        fetch = get_fetch(name)
-        if not fetch:
-            print(f"[warn] unknown source '{name}', skipping", file=sys.stderr)
-            continue
-        try:
-            games = fetch(config)
-        except Exception:
-            _record_failure(config, state, name, dry_run)
-            continue
-        _record_success(config, state, name, dry_run)
-        print(f"[info] {name}: {len(games)} free-to-keep offer(s) live")
-        for g in games:
-            if g.key in state["seen"]:
+    announce_update(config, dry_run)
+    try:
+        for name in config["sources"]:
+            if name in DIGESTS:
+                continue  # daily digests, handled below
+            fetch = get_fetch(name)
+            if not fetch:
+                print(f"[warn] unknown source '{name}', skipping", file=sys.stderr)
                 continue
-            print(f"[new] {g.store}: {g.title} -> {g.url}")
-            announce(config, g, dry_run)
-            state["seen"][g.key] = now
-            new_count += 1
-            time.sleep(1)
-    for name in DIGESTS:
-        if name in config["sources"]:
-            run_digest(name, config, state, dry_run, force=name in force_digests)
-    if not dry_run:
-        save_state(config["state_file"], state)
+            try:
+                games = fetch(config)
+            except Exception:
+                _record_failure(config, state, name, dry_run)
+                continue
+            _record_success(config, state, name, dry_run)
+            print(f"[info] {name}: {len(games)} free-to-keep offer(s) live")
+            for g in games:
+                if g.key in state["seen"]:
+                    continue
+                print(f"[new] {g.store}: {g.title} -> {g.url}")
+                announce(config, g, dry_run)
+                state["seen"][g.key] = now
+                new_count += 1
+                time.sleep(1)
+        for name in DIGESTS:
+            if name in config["sources"]:
+                run_digest(name, config, state, dry_run, force=name in force_digests)
+    finally:
+        if not dry_run:
+            save_state(config["state_file"], state)
     print(f"[info] posted {new_count} new game(s)")
     return new_count
 
@@ -230,16 +343,27 @@ def main() -> None:
 
     if args.mark_seen:
         state = load_state(config["state_file"])
-        now = datetime.now(timezone.utc).isoformat()
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        today = now_dt.date().isoformat()
         for name in config["sources"]:
-            if name in DIGESTS:
-                import importlib
-                _, keys = importlib.import_module(f".sources.{name}", __package__).build_digest(config, state)
-                for k in keys:
-                    state["seen"].setdefault(k, now)
-                continue
-            for g in get_fetch(name)(config):
-                state["seen"].setdefault(g.key, now)
+            try:
+                if name in DIGESTS:
+                    import importlib
+                    _, last_key, _ = DIGESTS[name]
+                    _, keys = importlib.import_module(f".sources.{name}", __package__).build_digest(config, state, now_dt)
+                    for k in keys:
+                        state["seen"].setdefault(k, now)
+                    state[last_key] = today
+                    continue
+                fetch = get_fetch(name)
+                if not fetch:
+                    continue
+                for g in fetch(config):
+                    state["seen"].setdefault(g.key, now)
+            except Exception:
+                print(f"[error] {name} failed during --mark-seen:", file=sys.stderr)
+                traceback.print_exc()
         save_state(config["state_file"], state)
         print(f"[info] marked {len(state['seen'])} offer(s) as seen")
         return

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from ..models import USER_AGENT, FreeGame, http_get_json
@@ -26,6 +26,10 @@ ALGOLIA_INDEX = "production__uk_ubisoft__products__en_GB__best_sellers__global"
 NEWS_URL = "https://public-ubiservices.ubi.com/v1/spaces/news?spaceId=6d0af36b-8226-44b6-a03b-4660073a6349"
 NEWS_APP_ID = "5c5d3b21-e1fc-4460-9213-87b4cd440d44"
 ORIGIN = {"Origin": "https://www.ubisoft.com", "Referer": "https://www.ubisoft.com/"}
+NON_KEEP_RE = re.compile(
+    r"\b(demo|trial|free weekend|playtest|open beta|closed beta|ubisoft\+|sweepstakes|contest|merch|wallpaper|soundtrack)\b",
+    re.I,
+)
 
 
 def _algolia(params: str) -> dict:
@@ -56,14 +60,18 @@ def parse_store_hits(hits: list[dict]) -> list[FreeGame]:
         prices = h.get("price") or {}
         if any(float(v) > 0 for v in prices.values() if v is not None):
             continue
+        title = (h.get("name") or h.get("title") or "").strip()
+        url = (h.get("link") or h.get("linkWeb") or "").strip()
+        if not title or not url or NON_KEEP_RE.search(title):
+            continue
         base = h.get("default_price") or {}
         orig = next((f"{v} {k}" for k, v in base.items() if v), None)
         games.append(
             FreeGame(
                 store=STORE,
                 key=f"ubisoft:{h.get('id') or h.get('objectID')}",
-                title=h.get("name") or h.get("title"),
-                url=h.get("link") or h.get("linkWeb"),
+                title=title,
+                url=url,
                 image=h.get("image_link"),
                 original_price=orig,
             )
@@ -75,16 +83,23 @@ def _parse_dt(s: Optional[str]) -> Optional[datetime]:
     if not s:
         return None
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
 
 
-def parse_news(data: dict) -> list[FreeGame]:
+def parse_news(data: dict, now: Optional[datetime] = None) -> list[FreeGame]:
+    now = now or datetime.now(timezone.utc)
     games = []
     for n in data.get("news") or []:
         blob = " ".join(str(n.get(k) or "") for k in ("type", "tag", "title"))
         if not re.search(r"giveaway", blob, re.I):
+            continue
+        if NON_KEEP_RE.search(blob):
+            continue
+        ends_at = _parse_dt(n.get("expirationDate"))
+        if ends_at and ends_at <= now:
             continue
         link = next((l.get("param") for l in n.get("links") or [] if str(l.get("param", "")).startswith("http")), None)
         games.append(
@@ -94,7 +109,7 @@ def parse_news(data: dict) -> list[FreeGame]:
                 title=re.sub(r"<[^>]+>", "", n.get("title") or "Ubisoft giveaway").strip(),
                 url=link or "https://www.ubisoft.com/en-gb/games/free",
                 image=n.get("mediaURL"),
-                ends_at=_parse_dt(n.get("expirationDate")),
+                ends_at=ends_at,
             )
         )
     return games
