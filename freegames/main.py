@@ -51,6 +51,8 @@ def load_config() -> dict:
         "moddb_digest_hour_utc": int(os.environ.get("MODDB_DIGEST_HOUR_UTC") or 16),
         "update_commit": os.environ.get("BOT_UPDATE_COMMIT", "").strip(),
         "update_message": os.environ.get("BOT_UPDATE_MESSAGE", "").strip(),
+        "github_event_name": os.environ.get("GITHUB_EVENT_NAME", "").strip(),
+        "github_event_path": os.environ.get("GITHUB_EVENT_PATH", "").strip(),
     }
 
 
@@ -197,21 +199,76 @@ def announce(config: dict, game: FreeGame, dry_run: bool) -> None:
     post_webhook(config["webhook"], payload)
 
 
-def announce_update(config: dict, dry_run: bool) -> None:
-    msg = (config.get("update_message") or "").strip()
-    if not msg:
-        return
-    subject = msg.splitlines()[0].strip()
-    sha = (config.get("update_commit") or "")[:7]
-    tag = f" (`{sha}`)" if sha else ""
-    payload = {
-        "embeds": [{
-            "title": "FreeGameBot updated",
-            "description": f"{subject}{tag}\nChecking all stores and catching up on any missed alerts now."[:4096],
-            "color": 0x57F287,
-        }],
-        "allowed_mentions": {"parse": []},
+def build_update_embed(commits: list[dict], compare_url: str = "") -> Optional[dict]:
+    """Build a changelog embed from a list of push commits ({id, message, url})."""
+    entries = [
+        c for c in commits
+        if (c.get("message") or "").strip()
+        and (c.get("message") or "").splitlines()[0].strip() != "Update posted games"
+    ]
+    if not entries:
+        return None
+    head = entries[-1]
+    head_sha = (head.get("id") or "")[:7]
+    url = compare_url or head.get("url") or ""
+    if len(entries) == 1:
+        raw_lines = [l.rstrip() for l in head["message"].strip().splitlines()]
+        subject = raw_lines[0].strip()
+        body_lines = [l.strip() for l in raw_lines[1:] if l.strip()]
+        desc_parts = [f"**{subject}**"]
+        if body_lines:
+            desc_parts.append("\n".join(body_lines))
+        desc = "\n\n".join(desc_parts)
+    else:
+        lines = []
+        for c in entries:
+            raw_lines = [l.strip() for l in c["message"].strip().splitlines() if l.strip()]
+            sha = (c.get("id") or "")[:7]
+            tag = f" (`{sha}`)" if sha else ""
+            lines.append(f"• **{raw_lines[0]}**{tag}")
+            for extra in raw_lines[1:]:
+                clean = extra.lstrip("-•* ").strip()
+                if clean:
+                    lines.append(f"  - {clean}")
+        desc = "\n".join(lines)
+    if len(desc) > 4000:
+        desc = desc[:3990].rsplit("\n", 1)[0] + "\n…"
+    footer = f"Commit {head_sha} · Checking all stores now" if head_sha else "Checking all stores now"
+    embed = {
+        "title": "FreeGameBot updated — Changelog",
+        "description": desc,
+        "color": 0x57F287,
+        "footer": {"text": footer},
     }
+    if url:
+        embed["url"] = url
+    return embed
+
+
+def _load_push_update(config: dict) -> tuple[list[dict], str]:
+    if config.get("github_event_name") == "push" and config.get("github_event_path"):
+        p = Path(config["github_event_path"])
+        if p.exists():
+            try:
+                ev = json.loads(p.read_text(encoding="utf-8"))
+                commits = ev.get("commits") or ([ev["head_commit"]] if ev.get("head_commit") else [])
+                url = ev.get("compare") or (ev.get("head_commit") or {}).get("url") or ""
+                if commits:
+                    return commits, url
+            except Exception:
+                pass
+    msg = (config.get("update_message") or "").strip()
+    if msg:
+        return [{"id": config.get("update_commit") or "", "message": msg}], ""
+    return [], ""
+
+
+def announce_update(config: dict, dry_run: bool) -> None:
+    commits, compare_url = _load_push_update(config)
+    embed = build_update_embed(commits, compare_url)
+    if not embed:
+        return
+    payload = {"embeds": [embed], "allowed_mentions": {"parse": []}}
     if dry_run:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return

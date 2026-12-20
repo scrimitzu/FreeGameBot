@@ -53,8 +53,6 @@ jobs:
           MODDB_CHART_N: ${{ vars.MODDB_CHART_N }}
           MODDB_DIGEST_HOUR_UTC: ${{ vars.MODDB_DIGEST_HOUR_UTC }}
           STEAM_INCLUDE_DLC: ${{ vars.STEAM_INCLUDE_DLC }}
-          BOT_UPDATE_COMMIT: ${{ github.event_name == 'push' && github.sha || '' }}
-          BOT_UPDATE_MESSAGE: ${{ github.event_name == 'push' && github.event.head_commit.message || '' }}
         run: python -m freegames
 
       - name: Save which games were already posted

@@ -419,14 +419,38 @@ class MainTest(unittest.TestCase):
         from unittest import mock
 
         posted = []
-        cfg = {
-            "webhook": "https://discord.invalid/w",
-            "update_commit": "abcdef1234567890",
-            "update_message": "Fix itch.io and ModDB\n\nExtra details",
-        }
-        with mock.patch.object(bot_main, "post_webhook", side_effect=lambda w, p: posted.append(p)):
-            bot_main.announce_update(cfg, dry_run=False)
+        with tempfile.TemporaryDirectory() as td:
+            ev_path = Path(td) / "event.json"
+            ev_path.write_text(json.dumps({
+                "compare": "https://github.com/scrimitzu/FreeGameBot/compare/111...abc",
+                "commits": [
+                    {"id": "0000000", "message": "Update posted games"},
+                    {"id": "abcdef1234567890", "message": "Fix itch.io and ModDB\n\n- Fixed itch.io parser\n- Switched ModDB to RSS"},
+                ],
+            }), encoding="utf-8")
+            cfg = {
+                "webhook": "https://discord.invalid/w",
+                "github_event_name": "push",
+                "github_event_path": str(ev_path),
+            }
+            with mock.patch.object(bot_main, "post_webhook", side_effect=lambda w, p: posted.append(p)):
+                bot_main.announce_update(cfg, dry_run=False)
         self.assertEqual(len(posted), 1)
         e = posted[0]["embeds"][0]
-        self.assertEqual(e["title"], "FreeGameBot updated")
-        self.assertIn("Fix itch.io and ModDB (`abcdef1`)", e["description"])
+        self.assertEqual(e["title"], "FreeGameBot updated — Changelog")
+        self.assertEqual(e["url"], "https://github.com/scrimitzu/FreeGameBot/compare/111...abc")
+        self.assertIn("**Fix itch.io and ModDB**", e["description"])
+        self.assertIn("- Fixed itch.io parser", e["description"])
+        self.assertIn("- Switched ModDB to RSS", e["description"])
+        self.assertNotIn("Update posted games", e["description"])
+        self.assertIn("abcdef1", e["footer"]["text"])
+
+    def test_build_update_embed_multi_commit_changelog(self):
+        embed = bot_main.build_update_embed([
+            {"id": "1111111aaaa", "message": "Add thumbnails\n\n- Added cover art to itch.io"},
+            {"id": "2222222bbbb", "message": "Improve changelog formatting"},
+        ], "https://github.com/scrimitzu/FreeGameBot/compare/a...b")
+        self.assertIn("• **Add thumbnails** (`1111111`)", embed["description"])
+        self.assertIn("  - Added cover art to itch.io", embed["description"])
+        self.assertIn("• **Improve changelog formatting** (`2222222`)", embed["description"])
+        self.assertIn("2222222", embed["footer"]["text"])
