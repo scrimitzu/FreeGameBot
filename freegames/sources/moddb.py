@@ -160,6 +160,8 @@ def build_digest(config: dict, state: dict, now: Optional[datetime] = None,
             "color": COLOR,
             "footer": {"text": "Starting point: from now on each new ModDB headline gets its own card"},
         }
+        if fresh[0].get("image"):
+            embed["thumbnail"] = {"url": fresh[0]["image"]}
         return {"embeds": [embed]}, keys
 
     # Post oldest-first so chronological order reads top-to-bottom in Discord.

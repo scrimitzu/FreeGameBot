@@ -208,7 +208,9 @@ class UbisoftTest(unittest.TestCase):
 
 
 def _free_cell(gid, title, rating=4.9, n=1000):
-    return (f'<div data-game_id="{gid}" class="game_cell has_cover"><div class="game_cell_data"><div class="game_title">'
+    return (f'<div data-game_id="{gid}" class="game_cell has_cover">'
+            f'<div class="game_thumb"><img data-lazy_src="https://img.itch.zone/g{gid}.png"></div>'
+            f'<div class="game_cell_data"><div class="game_title">'
             f'<a href="https://dev.itch.io/g{gid}" data-action="game_grid" class="title game_link" data-label="game:{gid}:title">{title}</a></div>'
             f'<div data-tooltip="{rating} average rating from {n:,} total ratings" class="game_rating"></div></div></div>')
 
@@ -236,11 +238,15 @@ class ItchTest(unittest.TestCase):
 
     def test_daily_digest_flow(self):
         state = {"seen": {}}
-        # First run: the sale is posted, current top-10s are remembered silently.
+        # First run: the sale is posted as a card with thumbnail, current top-10s are remembered silently.
         payload, keys = self.digest(state)
         self.assertEqual(len(payload["embeds"]), 1)
-        self.assertIn("Lord of Chaos", payload["embeds"][0]["description"])
-        self.assertNotIn("Merry Crisis", payload["embeds"][0]["description"])
+        sale_card = payload["embeds"][0]
+        self.assertEqual(sale_card["title"], "Lord of Chaos")
+        self.assertEqual(sale_card["author"]["name"], "itch.io · Free to keep (100% off)")
+        self.assertIn("thumbnail", sale_card)
+        self.assertIn("GZMMek.png", sale_card["thumbnail"]["url"])
+        self.assertIn("Hexnut Studios", sale_card["description"])
         for k in keys:
             state["seen"][k] = "2026-12-17T00:00:00+00:00"
         # Next day: nothing new at all.
@@ -249,8 +255,9 @@ class ItchTest(unittest.TestCase):
         self.top = {"top rated": ["2", "5", "4"], "top sellers": ["2", "3"]}
         payload, keys = self.digest(state)
         [embed] = payload["embeds"]
-        self.assertIn("Game 5", embed["description"])
-        self.assertNotIn("Demo", embed["description"])
+        self.assertEqual(embed["title"], "Game 5")
+        self.assertEqual(embed["thumbnail"]["url"], "https://img.itch.zone/g5.png")
+        self.assertIn("#2 top rated", embed["description"])
         for k in keys:
             state["seen"][k] = "2026-12-18T00:00:00+00:00"
         # Game 1 comes back: not announced again.

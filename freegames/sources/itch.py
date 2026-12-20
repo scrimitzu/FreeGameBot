@@ -194,10 +194,31 @@ def sale_end(sale_path: str) -> Optional[datetime]:
     return datetime.fromisoformat(m.group(1)).replace(tzinfo=timezone.utc)
 
 
-def _line(c: dict, extra: str = "") -> str:
-    rating = f" · {c['rating']:.1f}★ ({c['ratings']:,})" if c.get("rating") else ""
-    by = f" by {c['author']}" if c.get("author") else ""
-    return f"**[{c['title']}]({c['url']})**{by}{rating}{extra}"
+def _game_embed(c: dict, author_label: str, extra: str = "", footer: Optional[str] = None) -> dict:
+    lines = []
+    if c.get("blurb"):
+        lines.append(c["blurb"][:300])
+    meta = []
+    if c.get("author"):
+        meta.append(f"by {c['author']}")
+    if c.get("rating"):
+        meta.append(f"{c['rating']:.1f}★ ({c['ratings']:,})")
+    if extra:
+        meta.append(extra)
+    if meta:
+        lines.append(" · ".join(meta))
+    embed = {
+        "author": {"name": author_label},
+        "title": c["title"][:256],
+        "url": c["url"],
+        "description": ("\n".join(lines) or "Free on itch.io.")[:4096],
+        "color": 0xFA5C5C,
+    }
+    if c.get("image"):
+        embed["thumbnail"] = {"url": c["image"]}
+    if footer:
+        embed["footer"] = {"text": footer}
+    return embed
 
 
 def build_digest(config: dict, state: dict, now: Optional[datetime] = None,
@@ -206,8 +227,9 @@ def build_digest(config: dict, state: dict, now: Optional[datetime] = None,
     now = now or datetime.now(timezone.utc)
     seen = state["seen"]
     keys: list[str] = []
+    embeds: list[dict] = []
 
-    # 1) 100%-off sales
+    # 1) 100%-off sales (each game gets a compact card with thumbnail cover art)
     cells = []
     for page in range(1, SALE_PAGES + 1):
         data = fetch_json(ON_SALE.format(page=page))
@@ -216,16 +238,18 @@ def build_digest(config: dict, state: dict, now: Optional[datetime] = None,
             break
     if not cells:
         raise RuntimeError("itch.io on-sale page returned no games; layout may have changed")
-    sales = pick_sales(cells, seen, config.get("itch_min_rating", 4.0), config.get("itch_min_ratings", 20))
-    sale_lines = []
+    min_rating = config.get("itch_min_rating", 4.0)
+    min_ratings = config.get("itch_min_ratings", 20)
+    sales = pick_sales(cells, seen, min_rating, min_ratings)
+    sale_footer = f"Free to keep · {min_rating}★+ from {min_ratings}+ ratings"
     for c in sales:
         end = end_lookup(c["sale_path"]) if c.get("sale_path") else None
-        sale_lines.append(_line(c, f" · free until <t:{int(end.timestamp())}:f>" if end else ""))
+        extra = f"free until <t:{int(end.timestamp())}:f> (<t:{int(end.timestamp())}:R>)" if end else ""
+        embeds.append(_game_embed(c, "itch.io · Free to keep (100% off)", extra, footer=sale_footer))
         keys.append(f"itch:sale:{c['id']}:{c['sale_id']}")
 
     # 2) newcomers in the top 10 free lists (announced once, ever)
     first_run = not any(k.startswith("itch:top:") for k in seen)
-    top_lines = []
     for label, url in TOP_LISTS.items():
         top = parse_cells(fetch_json(url).get("content", ""))[:10]
         if not top:
@@ -237,33 +261,10 @@ def build_digest(config: dict, state: dict, now: Optional[datetime] = None,
             keys.append(key)
             if first_run or DEMO_RE.search(c["title"]):
                 continue
-            top_lines.append(_line(c, f" · #{rank} {label}"))
+            embeds.append(_game_embed(c, "itch.io · New in top 10 free", f"#{rank} {label}"))
 
-    if not sale_lines and not top_lines:
+    if not embeds:
         return None, keys
-    embeds = []
-    if sale_lines:
-        desc = "\n".join(f"{i}. {l}" for i, l in enumerate(sale_lines, 1))
-        if len(desc) > 4000:
-            desc = desc[:3990].rsplit("\n", 1)[0] + "\n…"
-        embeds.append({
-            "title": "itch.io: free to keep today (100% off)",
-            "url": BASE + "/games/top-rated/on-sale",
-            "description": desc,
-            "color": 0xFA5C5C,
-            "footer": {"text": f"Top rated paid games at 100% off · {config.get('itch_min_rating', 4.0)}★+ from "
-                               f"{config.get('itch_min_ratings', 20)}+ ratings"},
-        })
-    if top_lines:
-        desc = "\n".join(f"• {l}" for l in top_lines)
-        if len(desc) > 4000:
-            desc = desc[:3990].rsplit("\n", 1)[0] + "\n…"
-        embeds.append({
-            "title": "itch.io: new in the top 10 free games",
-            "url": BASE + "/games/top-rated/free",
-            "description": desc,
-            "color": 0xFA5C5C,
-        })
     return {"embeds": embeds}, keys
 
 
