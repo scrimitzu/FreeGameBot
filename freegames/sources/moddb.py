@@ -46,7 +46,9 @@ def _xml_safe(xml_text: str) -> str:
             return m.group(0)
         if name in name2codepoint:
             return f"&#{name2codepoint[name]};"
-        return f"&amp;{name};"
+        # Not a real entity: ModDB sometimes turns a plain "&" into one, e.g.
+        # "C&C3: Tiberium" arrives as "C&C3;: Tiberium". Keep the "&", drop the ";".
+        return f"&amp;{name}"
     return NAMED_ENTITY_RE.sub(named, BARE_AMP_RE.sub("&amp;", xml_text))
 
 

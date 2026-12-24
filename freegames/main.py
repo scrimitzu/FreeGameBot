@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -199,8 +200,17 @@ def announce(config: dict, game: FreeGame, dry_run: bool) -> None:
     post_webhook(config["webhook"], payload)
 
 
+TRAILER_RE = re.compile(r"^\s*(co-authored-by|claude-session|signed-off-by)\s*:", re.I)
+
+
+def _strip_trailers(message: str) -> str:
+    """Drop git trailers (Co-authored-by, Claude-Session, ...) from a commit message."""
+    return "\n".join(l for l in (message or "").splitlines() if not TRAILER_RE.match(l))
+
+
 def build_update_embed(commits: list[dict], compare_url: str = "") -> Optional[dict]:
     """Build a changelog embed from a list of push commits ({id, message, url})."""
+    commits = [{**c, "message": _strip_trailers(c.get("message") or "")} for c in commits]
     entries = [
         c for c in commits
         if (c.get("message") or "").strip()
