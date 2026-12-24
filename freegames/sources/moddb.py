@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 import re
+from html.entities import name2codepoint
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -30,6 +31,23 @@ MAX_EMBEDS = 10  # Discord allows up to 10 embeds per webhook message
 
 IMG_RE = re.compile(r'<img[^>]+src="([^"]+)"', re.I)
 TAG_RE = re.compile(r"<[^>]+>")
+NAMED_ENTITY_RE = re.compile(r"&([A-Za-z][A-Za-z0-9]*);")
+BARE_AMP_RE = re.compile(r"&(?!#\d+;|#x[0-9A-Fa-f]+;|[A-Za-z][A-Za-z0-9]*;)")
+XML_ENTITIES = {"amp", "lt", "gt", "quot", "apos"}
+
+
+def _xml_safe(xml_text: str) -> str:
+    """ModDB's feed sometimes contains HTML entities such as &rsquo; or &nbsp;
+    in titles, which XML doesn't define. Turn them into numeric references
+    (and stray '&' into '&amp;') so the feed parses."""
+    def named(m: re.Match) -> str:
+        name = m.group(1)
+        if name in XML_ENTITIES:
+            return m.group(0)
+        if name in name2codepoint:
+            return f"&#{name2codepoint[name]};"
+        return f"&amp;{name};"
+    return NAMED_ENTITY_RE.sub(named, BARE_AMP_RE.sub("&amp;", xml_text))
 
 
 def _clean_text(s: Optional[str]) -> str:
@@ -64,7 +82,7 @@ def _trim(s: Optional[str], n: int = 400) -> str:
 def parse_feed(xml_text: str) -> list[dict]:
     """Parse items from a ModDB RSS 2.0 feed, newest first."""
     try:
-        root = ET.fromstring(xml_text)
+        root = ET.fromstring(_xml_safe(xml_text))
     except ET.ParseError as e:
         raise RuntimeError(f"ModDB RSS feed was not valid XML: {e}") from e
 
