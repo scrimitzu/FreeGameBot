@@ -1,9 +1,7 @@
 {
-  "failures": {
-    "moddb": 6
-  },
+  "failures": {},
   "itch_last_digest": "2026-12-23",
-  "moddb_last_digest": "2026-12-21",
+  "moddb_last_digest": "2026-12-23",
   "seen": {
     "amazon:amzn1.pg.item.08bfb8e1-91bb-468e-a10b-9604a8956d7b": "2026-12-17T18:25:58.263855+00:00",
     "amazon:amzn1.pg.item.1658c16c-6336-4076-a210-d4d58f5a7f89": "2026-12-22T23:56:41.921351+00:00",
@@ -59,6 +57,7 @@
     "moddb:headline:headlines16093": "2026-12-20T01:03:41.698499+00:00",
     "moddb:headline:headlines16095": "2026-12-20T17:54:48.807406+00:00",
     "moddb:headline:headlines16096": "2026-12-21T16:48:04.202485+00:00",
+    "moddb:headline:headlines16097": "2026-12-24T08:00:39.315548+00:00",
     "steam:5711280": "2026-12-18T19:34:42.458818+00:00"
   }
 }
