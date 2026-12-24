@@ -22,6 +22,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Always start from the latest main, so a run that waited in the queue
+          # sees the state.json the previous run just saved (prevents double posts).
+          ref: main
 
       - uses: actions/setup-python@v5
         with:
