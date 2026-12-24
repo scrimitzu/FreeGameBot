@@ -317,6 +317,12 @@ class ModDBTest(unittest.TestCase):
         self.moddb = moddb
         self.rss = (FIX / "moddb_headlines.xml").read_text(encoding="utf-8")
 
+    def test_html_entities_in_feed_parse(self):
+        # 24 Dec 2026: a headline title with an HTML entity broke the XML parser
+        rss = self.rss.replace("<title>Quiet", "<title>Tolkien&rsquo;s&nbsp;World &amp; R&D &bogus; Quiet", 1)
+        first = self.moddb.parse_feed(rss)[0]
+        self.assertTrue(first["title"].startswith("Tolkien\u2019s\u00a0World & R&D &bogus; "), first["title"])
+
     def test_parse_feed(self):
         items = self.moddb.parse_feed(self.rss)
         self.assertEqual(len(items), 2)
