@@ -318,10 +318,13 @@ class ModDBTest(unittest.TestCase):
         self.rss = (FIX / "moddb_headlines.xml").read_text(encoding="utf-8")
 
     def test_html_entities_in_feed_parse(self):
-        # 24 Dec 2026: a headline title with an HTML entity broke the XML parser
+        # 24 Dec 2026: a headline with an HTML entity broke the XML parser, and
+        # ModDB wrote "C&C3: Tiberium" as "C&C3;: Tiberium"
         rss = self.rss.replace("<title>Quiet", "<title>Tolkien&rsquo;s&nbsp;World &amp; R&D &bogus; Quiet", 1)
         first = self.moddb.parse_feed(rss)[0]
-        self.assertTrue(first["title"].startswith("Tolkien\u2019s\u00a0World & R&D &bogus; "), first["title"])
+        self.assertTrue(first["title"].startswith("Tolkien\u2019s World & R&D &bogus Quiet"), first["title"])
+        rss = self.rss.replace("<title>Quiet", "<title>C&C3;: Tiberium Wars Quiet", 1)
+        self.assertTrue(self.moddb.parse_feed(rss)[0]["title"].startswith("C&C3: Tiberium Wars Quiet"))
 
     def test_parse_feed(self):
         items = self.moddb.parse_feed(self.rss)
@@ -450,6 +453,13 @@ class MainTest(unittest.TestCase):
         self.assertIn("- Switched ModDB to RSS", e["description"])
         self.assertNotIn("Update posted games", e["description"])
         self.assertIn("abcdef1", e["footer"]["text"])
+
+    def test_build_update_embed_drops_commit_trailers(self):
+        embed = bot_main.build_update_embed([{"id": "1111111aaaa", "message": (
+            "Fix ModDB feed (#2)\n\nConvert entities before parsing.\n\n"
+            "Co-Authored-By: Claude <noreply@anthropic.com>\n"
+            "Claude-Session: https://claude.ai/code/session_x\nSigned-off-by: A <a@b.c>")}])
+        self.assertEqual(embed["description"], "**Fix ModDB feed (#2)**\n\nConvert entities before parsing.")
 
     def test_build_update_embed_multi_commit_changelog(self):
         embed = bot_main.build_update_embed([
