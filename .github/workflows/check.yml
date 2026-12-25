@@ -6,20 +6,21 @@ on:
     paths-ignore:
       - state.json
   schedule:
-    - cron: "*/30 * * * *"
+    # Off the hour and half hour, when GitHub is busiest and delays or drops the most runs.
+    - cron: "7,37 * * * *"
   workflow_dispatch: {}
-
-permissions:
-  contents: write
-
-concurrency:
-  group: free-games-check
-  cancel-in-progress: false
 
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: free-games-check
+      cancel-in-progress: false
+    outputs:
+      next_epic: ${{ steps.next.outputs.at }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,3 +71,41 @@ jobs:
             git pull --rebase origin main
             git push
           fi
+
+      - name: Look up when Epic unlocks its next free game
+        id: next
+        if: always()
+        env:
+          COUNTRY: ${{ vars.COUNTRY || 'RO' }}
+          ENABLED_SOURCES: ${{ vars.ENABLED_SOURCES || 'epic,steam,gog,ubisoft,humble,amazon,itch,moddb' }}
+        run: |
+          at=$(python -m freegames --next-epic-check) || at=""
+          echo "at=$at" >> "$GITHUB_OUTPUT"
+
+  # GitHub often runs the schedule hours late. When Epic's next game unlocks within
+  # the next 5.5 hours, wait for it here and then start a fresh check. This is a
+  # separate job so scheduled checks of the other stores carry on meanwhile.
+  wait-for-epic:
+    needs: check
+    if: ${{ !cancelled() && needs.check.outputs.next_epic != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: write
+    concurrency:
+      group: wait-for-epic
+      cancel-in-progress: false
+    steps:
+      - name: Wait for the unlock, then check again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AT: ${{ needs.check.outputs.next_epic }}
+        run: |
+          left=$(( AT - $(date +%s) ))
+          if [ "$left" -le -60 ]; then
+            echo "Another run already waited for this unlock."
+            exit 0
+          fi
+          echo "Checking again at $(date -u -d "@$AT")"
+          if [ "$left" -gt 0 ]; then sleep "$left"; fi
+          gh workflow run check.yml --repo "$GITHUB_REPOSITORY" --ref main

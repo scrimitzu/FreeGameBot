@@ -46,6 +46,29 @@ class EpicTest(unittest.TestCase):
         self.assertEqual(g.title, "Trilogy Pack")
         self.assertEqual(g.url, "https://store.epicgames.com/en-US/bundles/trilogy-pack")
 
+    @staticmethod
+    def _feed(title, group, start="2026-12-25T16:00:00.000Z"):
+        offer = {"startDate": start, "endDate": "2026-12-26T16:00:00.000Z",
+                 "discountSetting": {"discountPercentage": 0}}
+        return {"data": {"Catalog": {"searchStore": {"elements": [
+            {"id": "x", "title": title, "promotions": {group: [{"promotionalOffers": [offer]}]}}]}}}}
+
+    def test_next_check_is_just_after_the_next_unlock(self):
+        feed = self._feed("Mystery Game 10", "upcomingPromotionalOffers")
+        at = epic.next_check_at(feed, datetime(2026, 12, 25, 12, 30, tzinfo=timezone.utc))
+        self.assertEqual(at, datetime(2026, 12, 25, 16, 2, tzinfo=timezone.utc))
+        # Too far away for one GitHub job: leave it to a later run.
+        self.assertIsNone(epic.next_check_at(feed, datetime(2026, 12, 25, 5, 0, tzinfo=timezone.utc)))
+
+    def test_next_check_retries_while_the_feed_lags_then_gives_up(self):
+        now = datetime(2026, 12, 25, 16, 3, tzinfo=timezone.utc)
+        retry = datetime(2026, 12, 25, 16, 8, tzinfo=timezone.utc)
+        for feed in (self._feed("Mystery Game 10", "promotionalOffers"),
+                     self._feed("DEATHLOOP", "upcomingPromotionalOffers")):
+            self.assertEqual(epic.next_check_at(feed, now), retry)
+            self.assertIsNone(epic.next_check_at(feed, datetime(2026, 12, 25, 18, 30, tzinfo=timezone.utc)))
+        self.assertIsNone(epic.next_check_at(self._feed("DEATHLOOP", "promotionalOffers"), now))
+
 
 class SteamTest(unittest.TestCase):
     def test_search_keeps_only_100_percent_off(self):

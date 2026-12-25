@@ -7,7 +7,7 @@ skipped until they unlock, since their title and link are hidden.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from ..models import FreeGame, http_get_json
@@ -19,6 +19,12 @@ FEED = (
 )
 FREE_PAGE = "https://store.epicgames.com/en-US/free-games"
 MYSTERY_RE = re.compile(r"^mystery game\b", re.I)
+
+# Used by next_check_at()
+UNLOCK_GRACE = timedelta(minutes=2)       # let the feed update before checking
+REVEAL_RETRY = timedelta(minutes=5)       # feed still shows the placeholder: look again
+REVEAL_GIVE_UP = timedelta(hours=2)       # stop retrying this long after the unlock
+MAX_WAIT = timedelta(hours=5, minutes=30)  # GitHub stops any job after 6 hours
 
 
 def _dt(s: str) -> datetime:
@@ -91,5 +97,34 @@ def parse(data: dict, now: Optional[datetime] = None) -> list[FreeGame]:
     return games
 
 
+def next_check_at(data: dict, now: Optional[datetime] = None) -> Optional[datetime]:
+    """When to check again so the next giveaway is posted as soon as it unlocks.
+
+    GitHub often runs the schedule hours late, so the workflow waits for this time
+    itself. Returns None when nothing unlocks within MAX_WAIT.
+    """
+    now = now or datetime.now(timezone.utc)
+    times = []
+    for e in data["data"]["Catalog"]["searchStore"]["elements"]:
+        promos = e.get("promotions") or {}
+        hidden = bool(MYSTERY_RE.match((e.get("title") or "").strip()))
+        for group in ("promotionalOffers", "upcomingPromotionalOffers"):
+            for block in promos.get(group) or []:
+                for offer in block.get("promotionalOffers") or []:
+                    if (offer.get("discountSetting") or {}).get("discountPercentage") != 0:
+                        continue
+                    start = _dt(offer["startDate"])
+                    if start > now:
+                        times.append(start + UNLOCK_GRACE)
+                    elif now - start < REVEAL_GIVE_UP and (hidden or group == "upcomingPromotionalOffers"):
+                        times.append(now + REVEAL_RETRY)  # unlocked, but the feed lags behind
+    soonest = min(times, default=None)
+    return soonest if soonest and soonest - now <= MAX_WAIT else None
+
+
+def fetch_feed(config: dict) -> dict:
+    return http_get_json(FEED.format(country=config["country"]))
+
+
 def fetch(config: dict) -> list[FreeGame]:
-    return parse(http_get_json(FEED.format(country=config["country"])))
+    return parse(fetch_feed(config))
