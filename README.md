@@ -14,7 +14,7 @@ It also posts **one daily digest of notable mods from ModDB** (same time as itch
 - Reads ModDB's official curated **Headlines RSS feed** (`rss.moddb.com/headlines/feed/rss.xml`), which highlights major mod releases, overhauls, and big updates (~2–4 posts a week) without hitting Cloudflare's bot challenge.
 - The first digest posts a compact summary of the current ModDB headlines as a starting point; after that, each new headline gets its own rich Discord card with cover image, summary, link, and date. Each headline is posted once, ever.
 
-It runs on GitHub Actions every 30 minutes for free, posts through a Discord webhook (no bot account, no server), and remembers what it already posted in `state.json` so nothing is posted twice. If a store check keeps failing (6 times in a row, about 3 hours), it posts a warning in the channel instead of going quiet.
+It runs on GitHub Actions for free (scheduled every 30 minutes, though GitHub often runs it only every few hours, see [Good to know](#good-to-know)), posts through a Discord webhook (no bot account, no server), and remembers what it already posted in `state.json` so nothing is posted twice. If a store check keeps failing (6 times in a row), it posts a warning in the channel instead of going quiet.
 
 Plain Python 3.10+. Amazon and Humble only render in a real browser, so for those two the workflow also installs Playwright with headless Chromium (cached, adds about a minute per run). Turn them off with `ENABLED_SOURCES` if you don't want that.
 
@@ -26,7 +26,7 @@ Plain Python 3.10+. Amazon and Humble only render in a real browser, so for thos
 3. **Copy Webhook URL**. Treat it like a password: anyone with it can post in that channel.
 
 ### 2. Put the code on GitHub
-1. Create a new repository on GitHub. **Public** is recommended: Actions minutes are unlimited for public repos, and nothing secret is stored in the code. (Private also works, but it uses about 1,500 of your 2,000 free minutes a month at the 30-minute interval; change the cron to `0 * * * *` for hourly if you go private.)
+1. Create a new repository on GitHub. **Public** is recommended: Actions minutes are unlimited for public repos, and nothing secret is stored in the code. (Private also works, but it uses about 1,500 of your 2,000 free minutes a month at the 30-minute interval; change the cron to `7 * * * *` for hourly and remove the `wait-for-epic` job if you go private.)
 2. Upload everything in this folder, including the hidden `.github` folder.
 
 ### 3. Add the webhook as a secret
@@ -71,7 +71,8 @@ For Amazon and Humble on your own machine, also run once:
 (For a mini PC, a cron entry like `*/30 * * * * cd /path/to/bot && DISCORD_WEBHOOK_URL=... python3 -m freegames` works too.)
 
 ## Good to know
-- **GitHub schedules can run a few minutes late**, and GitHub pauses scheduled workflows in public repos after 60 days with no repo activity. The bot commits `state.json` every time it posts a game, which should keep it active, but if it ever does get paused GitHub emails you and one click on the Actions tab re-enables it.
+- **GitHub schedules often run late.** In December 2026 the 30-minute schedule really ran every 3 to 10 hours. So that Epic games are still posted on time, each run looks up when Epic's next free game unlocks, and if that is within 5.5 hours it waits and checks again 2 minutes after the unlock. Other stores can still be a few hours late. For exact timing, run the bot on an always-on machine with `--loop 30`.
+- **GitHub pauses scheduled workflows** in public repos after 60 days with no repo activity. The bot commits `state.json` every time it posts a game, which should keep it active, but if it ever does get paused GitHub emails you and one click on the Actions tab re-enables it.
 - **GOG giveaways** are read from the homepage HTML. GOG has changed that markup before; if they change it again, the GOG check may miss a giveaway without failing, so the 100%-off catalog check is there as a second net.
 - **Amazon Luna** always has some games to keep, so if the bot finds none it counts that as a failed check. Amazon sometimes blocks cloud servers; if you get the failure warning for Amazon, running the bot on your mini PC usually fixes it.
 - **Ubisoft** uses the same public search key and IDs as ubisoft.com. If Ubisoft changes them, the bot will warn after 6 failed checks; the comments in `freegames/sources/ubisoft.py` say where to find new ones.

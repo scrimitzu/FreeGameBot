@@ -405,8 +405,18 @@ def main() -> None:
     ap.add_argument("--moddb-now", action="store_true", help="build the ModDB digest now, whatever the time")
     ap.add_argument("--mark-seen", action="store_true",
                     help="record everything currently free as already posted, without posting")
+    ap.add_argument("--next-epic-check", action="store_true",
+                    help="print when to check again for Epic's next unlock (Unix time), or nothing")
     args = ap.parse_args()
     config = load_config()
+
+    if args.next_epic_check:
+        if "epic" in config["sources"]:
+            from .sources import epic
+            at = epic.next_check_at(epic.fetch_feed(config))
+            if at:
+                print(int(at.timestamp()))
+        return
 
     if args.mark_seen:
         state = load_state(config["state_file"])
